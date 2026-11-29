@@ -129,6 +129,14 @@ async function optimizeVoiceChannelBitrate(voiceChannel) {
 function initMusic(client, sendContainerFn) {
   clientRef = client;
   sendContainerRef = sendContainerFn;
+  // Music system & Lavalink node connections disabled to prevent dead-node reconnect loops & bandwidth waste
+  console.log('[Aiko Music] Music system & Lavalink reconnect loops disabled.');
+  return;
+}
+
+function _disabledInitMusicUnused(client, sendContainerFn) {
+  clientRef = client;
+  sendContainerRef = sendContainerFn;
 
   kazagumo = new Kazagumo(
     {
