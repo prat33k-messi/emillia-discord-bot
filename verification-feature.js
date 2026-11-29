@@ -36,11 +36,12 @@ function createVerificationPanelPayload(guild) {
     new TextDisplayBuilder().setContent(`-# AniPedia Security Shield • Click below to verify`)
   );
 
+  const baseUrl = (process.env.RENDER_EXTERNAL_URL || 'https://emillia-discord-bot-uh8b.onrender.com').replace(/\/$/, '');
   const verifyBtn = new ButtonBuilder()
     .setLabel('Verify with AniPedia')
     .setEmoji('🛡️')
     .setStyle(ButtonStyle.Link)
-    .setURL('https://emillia-discord-bot.onrender.com/verify');
+    .setURL(`${baseUrl}/verify`);
 
   const row = new ActionRowBuilder().addComponents(verifyBtn);
   container.addActionRowComponents(row);
