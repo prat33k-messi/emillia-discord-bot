@@ -813,6 +813,20 @@ async function generateFamilyTreeBanner(focusMember, guild) {
   const focusId = focusMember.id;
 
   // 1. Climb to the Root Ancestor of the connected family
+  function findParentInCache(childId) {
+    for (const [pid, prec] of relationshipCache.entries()) {
+      if (pid === childId) continue;
+      if (Array.isArray(prec.childrenIds) && prec.childrenIds.includes(childId)) {
+        const cRec = getRelationshipRecord(childId);
+        // Only treat as parent if childId's parentIds confirms it (or childId has no conflicting parent)
+        if (!cRec.parentIds || cRec.parentIds.length === 0 || cRec.parentIds.includes(pid)) {
+          return pid;
+        }
+      }
+    }
+    return null;
+  }
+
   function findRootAncestorId(startId) {
     let currId = startId;
     const visited = new Set();
@@ -821,14 +835,31 @@ async function generateFamilyTreeBanner(focusMember, guild) {
       visited.add(currId);
       const rec = getRelationshipRecord(currId);
       if (rec.parentIds && rec.parentIds.length > 0) {
-        currId = rec.parentIds[0];
+        const nextPid = rec.parentIds.find(pid => !visited.has(pid));
+        if (nextPid) {
+          currId = nextPid;
+          continue;
+        }
+      }
+      // Fallback: check reverse childrenIds link in cache if parentIds was stale
+      const reversePid = findParentInCache(currId);
+      if (reversePid && !visited.has(reversePid)) {
+        currId = reversePid;
         continue;
       }
       // If current user has no parents, check if their spouse has parents (connects in-laws like coo -> Enzesty -> Zoey's Wife)
       if (rec.spouseId && !visited.has(rec.spouseId)) {
         const spRec = getRelationshipRecord(rec.spouseId);
         if (spRec.parentIds && spRec.parentIds.length > 0) {
-          currId = spRec.parentIds[0];
+          const spNextPid = spRec.parentIds.find(pid => !visited.has(pid));
+          if (spNextPid) {
+            currId = spNextPid;
+            continue;
+          }
+        }
+        const spReversePid = findParentInCache(rec.spouseId);
+        if (spReversePid && !visited.has(spReversePid)) {
+          currId = spReversePid;
           continue;
         }
       }
@@ -1063,11 +1094,11 @@ async function generateFamilyTreeBanner(focusMember, guild) {
     if (node.spouse) {
       const m1Stroke = isMainFocus ? '#38bdf8' : '#ec4899';
       const m1Glow = isMainFocus ? '#7dd3fc' : '#f472b6';
-      const m1Badge = isMainFocus ? '★ YOU • SPOUSE' : (node.depth === 0 ? 'HEAD • SPOUSE 1' : 'SPOUSE 1');
+      const m1Badge = isMainFocus ? 'YOU • SPOUSE' : (node.depth === 0 ? 'HEAD • SPOUSE 1' : 'SPOUSE 1');
 
       const m2Stroke = isSpouseFocus ? '#38bdf8' : '#ec4899';
       const m2Glow = isSpouseFocus ? '#7dd3fc' : '#f472b6';
-      const m2Badge = isSpouseFocus ? '★ YOU • SPOUSE' : 'SPOUSE 2';
+      const m2Badge = isSpouseFocus ? 'YOU • SPOUSE' : 'SPOUSE 2';
 
       await drawFamilyNodeCard(ctx, node.member, node.unitX, node.y, cardW, cardH, m1Badge, m1Stroke, m1Glow);
       await drawFamilyNodeCard(ctx, node.spouse, node.unitX + cardW + coupleGap, node.y, cardW, cardH, m2Badge, m2Stroke, m2Glow);
@@ -1082,7 +1113,7 @@ async function generateFamilyTreeBanner(focusMember, guild) {
     } else {
       const mStroke = isMainFocus ? '#38bdf8' : palette.stroke;
       const mGlow = isMainFocus ? '#7dd3fc' : palette.glow;
-      const mBadge = isMainFocus ? '★ YOU' : (node.depth === 0 ? 'HEAD OF FAMILY' : palette.label);
+      const mBadge = isMainFocus ? 'YOU' : (node.depth === 0 ? 'HEAD OF FAMILY' : palette.label);
       await drawFamilyNodeCard(ctx, node.member, node.unitX, node.y, cardW, cardH, mBadge, mStroke, mGlow);
     }
 

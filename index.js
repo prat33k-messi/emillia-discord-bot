@@ -24,6 +24,10 @@ app.get('/', (req, res) => {
   res.json({ status: 'online', service: 'Emillia Moderation & Chat Bot' });
 });
 
+app.get('/ping', (req, res) => {
+  res.status(200).send('ok');
+});
+
 app.listen(PORT, () => {
   console.log(`Express health server running on port ${PORT}`);
 });
