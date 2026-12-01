@@ -80,10 +80,20 @@ function normalizeTextForFilter(raw) {
   return { clean, leet, collapsedSpaces };
 }
 
-function containsBlacklistedWord(text) {
-  if (!compiledRegex || !text) return false;
+function findBlacklistedWord(text) {
+  if (!compiledRegex || !text) return null;
   const { clean, leet, collapsedSpaces } = normalizeTextForFilter(text);
-  return compiledRegex.test(clean) || compiledRegex.test(leet) || compiledRegex.test(collapsedSpaces);
+  const m1 = clean.match(compiledRegex);
+  if (m1) return m1[0];
+  const m2 = leet.match(compiledRegex);
+  if (m2) return m2[0];
+  const m3 = collapsedSpaces.match(compiledRegex);
+  if (m3) return m3[0];
+  return null;
+}
+
+function containsBlacklistedWord(text) {
+  return Boolean(findBlacklistedWord(text));
 }
 
 async function initBlacklistFeature(db) {
@@ -141,7 +151,8 @@ async function handleBlacklistedWords(message, { getMemberTier, isWhitelistedUse
   const content = message.content || '';
   if (!content.trim()) return false;
 
-  if (!containsBlacklistedWord(content)) return false;
+  const matchedWord = findBlacklistedWord(content);
+  if (!matchedWord) return false;
 
   // Delete the message
   await message.delete().catch(() => {});
@@ -151,7 +162,7 @@ async function handleBlacklistedWords(message, { getMemberTier, isWhitelistedUse
   const lastWarn = casualWarnCooldown.get(message.author.id) || 0;
   if (now - lastWarn > 3000) {
     casualWarnCooldown.set(message.author.id, now);
-    const casualText = `<@${message.author.id}> • Please watch your language and keep the chat friendly! 🌸`;
+    const casualText = `<@${message.author.id}> • Please refrain from using \`${matchedWord}\` and keep the chat friendly!`;
     try {
       const warnMsg = typeof sendContainer === 'function'
         ? await sendContainer(message.channel, casualText).catch(() => null)
