@@ -9,6 +9,7 @@ const { initArcaneFeature, recordArcaneAura, recordArcaneIq, handleArcaneLeaderb
 const { initRelationshipFeature, handleRelationshipCommand, handleRelationshipButton } = require('./relationship-feature');
 const { handleMessageXp, handleLevelCommand, handleRankCommand, handleXpLeaderboardCommand } = require('./leveling-feature');
 const { initBumpFeature, handleBumpMessage, handleBumpCheckCommand, BUMP_CHANNEL_ID } = require('./bump-feature');
+const { initBlacklistFeature, handleBlacklistedWords, handleBlacklistCommand } = require('./blacklist-feature');
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
@@ -717,6 +718,7 @@ client.once('ready', async () => {
     initMusic(client, sendContainer);
     await sweepAllMembersLoyalRole(client);
     await initBumpFeature(client, db, sendContainer);
+    await initBlacklistFeature(db);
 
     console.log('[Security] Verified role enforcement active: Level 10+ auto-verification is retired.');
   } catch (err) {
@@ -5496,6 +5498,9 @@ client.on('messageCreate', async (message) => {
   const spamHandled = await handleAntiSpam(message, { getMemberTier, isWhitelistedUser });
   if (spamHandled) return;
 
+  const blacklistHandled = await handleBlacklistedWords(message, { getMemberTier, isWhitelistedUser, sendContainer, masterUserId: MASTER_USER_ID });
+  if (blacklistHandled) return;
+
   const hasGifAttachment = message.attachments && message.attachments.some(att => {
     const ct = (att.contentType || '').toLowerCase();
     const name = (att.name || '').toLowerCase();
@@ -5848,7 +5853,7 @@ client.on('messageCreate', async (message) => {
     'purge', 'clean',
     'inviteinfo', 'checkinvites', 'revokeinvites', 'deleteinvites',
     'alt', 'alts', 'ip', 'verification', 'enforceverify', 'auditverify', 'verifyaudit', 'checkverify',
-    'unverified', 'unverifiedkick', 'reset', 'adminhelp'
+    'unverified', 'unverifiedkick', 'blacklist', 'badwords', 'reset', 'adminhelp'
   ]);
   if (startsWithPrefix && message.channel.id === RESTRICTED_GENERAL_CHANNEL_ID && !MODERATION_COMMANDS.has(firstCmdWord)) {
     if (!(await enforceAikoChannel(message, message.author.id))) return;
@@ -6488,6 +6493,10 @@ client.on('messageCreate', async (message) => {
       }
       return;
     }
+
+    // Blacklisted words management (<blacklist add/remove/list)
+    const handledBlacklist = await handleBlacklistCommand(message, { getMemberTier, isWhitelistedUser, sendContainer, masterUserId: MASTER_USER_ID });
+    if (handledBlacklist) return;
 
     // Relationship & Family Tree commands (<marry, <adopt, <divorce, <abandon, <leave, <familytree, <family)
     const relCmdWord = (cleanQuery.split(/\s+/)[0] || '').toLowerCase();
