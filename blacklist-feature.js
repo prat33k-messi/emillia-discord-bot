@@ -18,7 +18,12 @@ const DEFAULT_BLACKLIST_WORDS = [
   'bitch', 'bitching',
   'bastard',
   'asshole', 'arsehole', 'asswipe', 'asshat', 'jackass',
-  'pussy', 'prick', 'cunt', 'twat', 'wanker', 'whore', 'slut', 'skank', 'pisshead'
+  'pussy', 'prick', 'cunt', 'twat', 'wanker', 'whore', 'slut', 'skank', 'pisshead',
+  'nigga', 'niggas', 'nigger', 'niggers', 'nga', 'ngas', 'niga', 'nigas', 'nigg', 'nigguh', 'niggah', 'niqqa', 'niqqer', 'nygga', 'nygger'
+];
+
+const ADDED_WORDS_V2 = [
+  'nigga', 'niggas', 'nigger', 'niggers', 'nga', 'ngas', 'niga', 'nigas', 'nigg', 'nigguh', 'niggah', 'niqqa', 'niqqer', 'nygga', 'nygger'
 ];
 
 const activeBlacklist = new Set(DEFAULT_BLACKLIST_WORDS);
@@ -49,7 +54,7 @@ function rebuildBlacklistRegex() {
 rebuildBlacklistRegex();
 
 function normalizeTextForFilter(raw) {
-  if (!raw) return { clean: '', leet: '', collapsedSpaces: '' };
+  if (!raw) return { clean: '', leet: '', collapsedSpaces: '', dedupedTwo: '', dedupedOne: '' };
 
   // Remove zero-width / invisible characters
   const stripped = String(raw)
@@ -71,24 +76,25 @@ function normalizeTextForFilter(raw) {
     .replace(/5/g, 's')
     .replace(/7/g, 't');
 
-  // Collapse spaced single-letter bypasses like "f u c k" or "c u m"
-  // Matches sequences of 3+ single letters separated by spaces
-  const collapsedSpaces = leet.replace(/\b([a-z])(?:\s+([a-z])){2,}\b/g, (match) =>
-    match.replace(/\s+/g, '')
+  // Collapse spaced/dotted/dashed single-letter bypasses like "f u c k", "n.i.g.g.a", "n-g-a"
+  const collapsedSpaces = leet.replace(/\b([a-z])(?:[\s.\-_*]+([a-z])){2,}\b/g, (match) =>
+    match.replace(/[\s.\-_*]+/g, '')
   );
 
-  return { clean, leet, collapsedSpaces };
+  // Collapse elongated character bypasses like "nigggga" -> "nigga" and "ngaaa" -> "nga"
+  const dedupedTwo = collapsedSpaces.replace(/([a-z])\1{2,}/g, '$1$1');
+  const dedupedOne = collapsedSpaces.replace(/([a-z])\1{2,}/g, '$1');
+
+  return { clean, leet, collapsedSpaces, dedupedTwo, dedupedOne };
 }
 
 function findBlacklistedWord(text) {
   if (!compiledRegex || !text) return null;
-  const { clean, leet, collapsedSpaces } = normalizeTextForFilter(text);
-  const m1 = clean.match(compiledRegex);
-  if (m1) return m1[0];
-  const m2 = leet.match(compiledRegex);
-  if (m2) return m2[0];
-  const m3 = collapsedSpaces.match(compiledRegex);
-  if (m3) return m3[0];
+  const { clean, leet, collapsedSpaces, dedupedTwo, dedupedOne } = normalizeTextForFilter(text);
+  for (const variant of [clean, leet, collapsedSpaces, dedupedTwo, dedupedOne]) {
+    const m = variant.match(compiledRegex);
+    if (m) return m[0];
+  }
   return null;
 }
 
@@ -108,12 +114,25 @@ async function initBlacklistFeature(db) {
         for (const w of data.words) {
           if (w && typeof w === 'string') activeBlacklist.add(w.trim().toLowerCase());
         }
-        rebuildBlacklistRegex();
-        console.log(`[Blacklist] Loaded ${activeBlacklist.size} blacklisted words from Firestore.`);
       }
+      // One-time merge for newly added V2 words
+      if (!data.v2Added) {
+        for (const w of ADDED_WORDS_V2) {
+          activeBlacklist.add(w);
+        }
+        await db.collection('server_settings').doc('blacklisted_words').set({
+          words: Array.from(activeBlacklist),
+          v2Added: true,
+          updatedAt: new Date()
+        }, { merge: true }).catch(() => {});
+        console.log(`[Blacklist] Merged V2 words into Firestore (total: ${activeBlacklist.size}).`);
+      }
+      rebuildBlacklistRegex();
+      console.log(`[Blacklist] Loaded ${activeBlacklist.size} blacklisted words from Firestore.`);
     } else {
       await db.collection('server_settings').doc('blacklisted_words').set({
         words: Array.from(activeBlacklist),
+        v2Added: true,
         updatedAt: new Date()
       }).catch(() => {});
       console.log(`[Blacklist] Seeded ${activeBlacklist.size} default blacklisted words to Firestore.`);
