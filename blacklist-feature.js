@@ -13,10 +13,8 @@ const DEFAULT_BLACKLIST_WORDS = [
   'cum', 'cumdump',
   'ballsack',
   'titty', 'tiddies',
-  'fuck', 'fucking', 'fucked', 'fucker', 'fuckface', 'fuckhead', 'dumbfuck', 'clusterfuck', 'fuckwit', 'fucktard',
-  'shit', 'shitty', 'bullshit', 'shithead', 'shitbag', 'shitstain',
-  'bitch', 'bitching',
-  'bastard',
+  'fuckface', 'fuckhead', 'dumbfuck', 'clusterfuck', 'fuckwit', 'fucktard',
+  'shithead', 'shitbag', 'shitstain',
   'asshole', 'arsehole', 'asswipe', 'asshat', 'jackass',
   'pussy', 'prick', 'cunt', 'twat', 'wanker', 'whore', 'slut', 'skank', 'pisshead',
   'nigga', 'niggas', 'nigger', 'niggers', 'nga', 'ngas', 'niga', 'nigas', 'nigg', 'nigguh', 'niggah', 'niqqa', 'niqqer', 'nygga', 'nygger'
@@ -24,6 +22,12 @@ const DEFAULT_BLACKLIST_WORDS = [
 
 const ADDED_WORDS_V2 = [
   'nigga', 'niggas', 'nigger', 'niggers', 'nga', 'ngas', 'niga', 'nigas', 'nigg', 'nigguh', 'niggah', 'niqqa', 'niqqer', 'nygga', 'nygger'
+];
+
+const REMOVED_WORDS_V3 = [
+  'fuck', 'fucking', 'fucked', 'fucker',
+  'shit', 'shitty', 'bullshit',
+  'bitch', 'bitching', 'bastard'
 ];
 
 const activeBlacklist = new Set(DEFAULT_BLACKLIST_WORDS);
@@ -116,16 +120,28 @@ async function initBlacklistFeature(db) {
         }
       }
       // One-time merge for newly added V2 words
+      let changed = false;
       if (!data.v2Added) {
         for (const w of ADDED_WORDS_V2) {
           activeBlacklist.add(w);
         }
+        changed = true;
+      }
+      // One-time removal for green-lighted V3 slang words
+      if (!data.v3Cleaned) {
+        for (const w of REMOVED_WORDS_V3) {
+          activeBlacklist.delete(w);
+        }
+        changed = true;
+      }
+      if (changed) {
         await db.collection('server_settings').doc('blacklisted_words').set({
           words: Array.from(activeBlacklist),
           v2Added: true,
+          v3Cleaned: true,
           updatedAt: new Date()
         }, { merge: true }).catch(() => {});
-        console.log(`[Blacklist] Merged V2 words into Firestore (total: ${activeBlacklist.size}).`);
+        console.log(`[Blacklist] Synced V2/V3 word list to Firestore (total: ${activeBlacklist.size}).`);
       }
       rebuildBlacklistRegex();
       console.log(`[Blacklist] Loaded ${activeBlacklist.size} blacklisted words from Firestore.`);
@@ -133,6 +149,7 @@ async function initBlacklistFeature(db) {
       await db.collection('server_settings').doc('blacklisted_words').set({
         words: Array.from(activeBlacklist),
         v2Added: true,
+        v3Cleaned: true,
         updatedAt: new Date()
       }).catch(() => {});
       console.log(`[Blacklist] Seeded ${activeBlacklist.size} default blacklisted words to Firestore.`);
