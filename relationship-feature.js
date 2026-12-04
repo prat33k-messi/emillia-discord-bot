@@ -268,6 +268,35 @@ async function initRelationshipFeature(db) {
         });
       });
       console.log(`[Relationship] Loaded ${relationshipCache.size} relationship records from Firestore.`);
+
+      // One-time cleanup for any mutual parent-child cycles or stale links
+      const cycleFixRef = db.collection('server_settings').doc('family_cycle_fix_v1');
+      const cycleFixSnap = await cycleFixRef.get().catch(() => null);
+      if (!cycleFixSnap || !cycleFixSnap.exists) {
+        let fixedCount = 0;
+        for (const [uid, rec] of relationshipCache.entries()) {
+          // Remove self-links or spouse-as-child/parent links
+          if (rec.parentIds.includes(uid) || (rec.spouseId && rec.parentIds.includes(rec.spouseId))) {
+            rec.parentIds = rec.parentIds.filter(id => id !== uid && id !== rec.spouseId);
+            await saveRelationshipRecord(uid, { parentIds: rec.parentIds });
+            fixedCount++;
+          }
+          if (rec.childrenIds.includes(uid) || (rec.spouseId && rec.childrenIds.includes(rec.spouseId))) {
+            rec.childrenIds = rec.childrenIds.filter(id => id !== uid && id !== rec.spouseId);
+            await saveRelationshipRecord(uid, { childrenIds: rec.childrenIds });
+            fixedCount++;
+          }
+          // Break mutual parent-child cycles (if cid is also in rec.parentIds)
+          const mutual = rec.childrenIds.filter(cid => rec.parentIds.includes(cid));
+          if (mutual.length > 0) {
+            rec.childrenIds = rec.childrenIds.filter(cid => !mutual.includes(cid));
+            await saveRelationshipRecord(uid, { childrenIds: rec.childrenIds });
+            fixedCount++;
+          }
+        }
+        await cycleFixRef.set({ fixedAt: new Date(), fixedCount }).catch(() => {});
+        console.log(`[Relationship] One-time family_cycle_fix_v1 completed (${fixedCount} fixes).`);
+      }
     }
   } catch (err) {
     console.error('[Relationship] Error loading relationships from Firestore:', err.message);
@@ -905,6 +934,10 @@ async function generateFamilyTreeBanner(focusMember, guild) {
     const children = [];
     for (const cid of rawChildIds) {
       if (placedIds.has(cid)) continue;
+      // Never render a parent/ancestor of this couple as their child
+      if ((rec.parentIds && rec.parentIds.includes(cid)) || (spouseRec?.parentIds && spouseRec.parentIds.includes(cid))) {
+        continue;
+      }
       const cRec = getRelationshipRecord(cid);
       // Verify true parent-child link: child's parentIds must confirm this parent (blocks stale/reversed links)
       if (Array.isArray(cRec.parentIds) && cRec.parentIds.length > 0) {
