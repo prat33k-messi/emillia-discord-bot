@@ -297,6 +297,40 @@ async function initRelationshipFeature(db) {
         await cycleFixRef.set({ fixedAt: new Date(), fixedCount }).catch(() => {});
         console.log(`[Relationship] One-time family_cycle_fix_v1 completed (${fixedCount} fixes).`);
       }
+
+      // One-time restore for Aerion + Zeno -> Zoey&Sussy... link (v2)
+      const restoreRef = db.collection('server_settings').doc('family_restore_zoey_v2');
+      const restoreSnap = await restoreRef.get().catch(() => null);
+      if (!restoreSnap || !restoreSnap.exists) {
+        const aerionId = '1013822181379162142';
+        const zoeyId = '1543123348509167616';
+        const aerionRec = getRelationshipRecord(aerionId);
+        const zenoId = aerionRec.spouseId || null;
+        const zoeyRec = getRelationshipRecord(zoeyId);
+
+        const parentIdsForZoey = [aerionId];
+        if (zenoId) parentIdsForZoey.push(zenoId);
+
+        // Clean any reversed links and restore Aerion/Zeno -> Zoey&Sussy...
+        await saveRelationshipRecord(aerionId, {
+          parentIds: (aerionRec.parentIds || []).filter(id => id !== zoeyId),
+          childrenIds: Array.from(new Set([...(aerionRec.childrenIds || []), zoeyId]))
+        });
+        if (zenoId) {
+          const zenoRec = getRelationshipRecord(zenoId);
+          await saveRelationshipRecord(zenoId, {
+            parentIds: (zenoRec.parentIds || []).filter(id => id !== zoeyId),
+            childrenIds: Array.from(new Set([...(zenoRec.childrenIds || []), zoeyId]))
+          });
+        }
+        await saveRelationshipRecord(zoeyId, {
+          parentIds: parentIdsForZoey,
+          childrenIds: (zoeyRec.childrenIds || []).filter(id => id !== aerionId && id !== zenoId)
+        });
+
+        await restoreRef.set({ restoredAt: new Date() }).catch(() => {});
+        console.log('[Relationship] One-time family_restore_zoey_v2 completed.');
+      }
     }
   } catch (err) {
     console.error('[Relationship] Error loading relationships from Firestore:', err.message);
@@ -1071,12 +1105,12 @@ async function generateFamilyTreeBanner(focusMember, guild) {
   ctx.restore();
 
   const tierColors = [
-    { stroke: '#a855f7', glow: '#c084fc', label: 'ROOT' },
-    { stroke: '#38bdf8', glow: '#7dd3fc', label: 'GEN 2' },
-    { stroke: '#84cc16', glow: '#a3e635', label: 'GEN 3' },
-    { stroke: '#f59e0b', glow: '#fbbf24', label: 'GEN 4' },
-    { stroke: '#14b8a6', glow: '#2dd4bf', label: 'GEN 5' },
-    { stroke: '#f472b6', glow: '#f9a8d4', label: 'GEN 6' }
+    { stroke: '#d946ef', glow: '#f0abfc', label: 'ROOT' },
+    { stroke: '#00f5ff', glow: '#67e8f9', label: 'GEN 2' },
+    { stroke: '#39ff14', glow: '#86efac', label: 'GEN 3' },
+    { stroke: '#ffbe0b', glow: '#fde047', label: 'GEN 4' },
+    { stroke: '#ff2a85', glow: '#f9a8d4', label: 'GEN 5' },
+    { stroke: '#2dd4bf', glow: '#5eead4', label: 'GEN 6' }
   ];
 
   const heartImg = await getAssetImage('heart');
@@ -1093,9 +1127,9 @@ async function generateFamilyTreeBanner(focusMember, guild) {
 
       ctx.save();
       ctx.strokeStyle = palette.stroke;
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 3.5;
       ctx.shadowColor = palette.glow;
-      ctx.shadowBlur = 12;
+      ctx.shadowBlur = 18;
 
       ctx.beginPath();
       ctx.moveTo(node.centerX, stemStartY);
