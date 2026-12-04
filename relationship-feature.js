@@ -847,8 +847,9 @@ async function generateFamilyTreeBanner(focusMember, guild) {
         currId = reversePid;
         continue;
       }
-      // If current user has no parents, check if their spouse has parents (connects in-laws like coo -> Enzesty -> Zoey's Wife)
-      if (rec.spouseId && !visited.has(rec.spouseId)) {
+      // Only at the starting node (e.g. coo who married into a family with no parents of their own),
+      // check if their spouse has parents; never jump across in-laws mid-climb.
+      if (currId === startId && rec.spouseId && !visited.has(rec.spouseId)) {
         const spRec = getRelationshipRecord(rec.spouseId);
         if (spRec.parentIds && spRec.parentIds.length > 0) {
           const spNextPid = spRec.parentIds.find(pid => !visited.has(pid));
@@ -904,8 +905,13 @@ async function generateFamilyTreeBanner(focusMember, guild) {
     const children = [];
     for (const cid of rawChildIds) {
       if (placedIds.has(cid)) continue;
-      // Spouse priority: if this child is married to someone already placed higher up, skip duplicate
       const cRec = getRelationshipRecord(cid);
+      // Verify true parent-child link: child's parentIds must confirm this parent (blocks stale/reversed links)
+      if (Array.isArray(cRec.parentIds) && cRec.parentIds.length > 0) {
+        const confirmedParent = cRec.parentIds.includes(memberId) || (spouseRec && cRec.parentIds.includes(spouseRec.userId));
+        if (!confirmedParent) continue;
+      }
+      // Spouse priority: if this child is married to someone already placed higher up, skip duplicate
       if (cRec.spouseId && placedIds.has(cRec.spouseId)) {
         continue;
       }
