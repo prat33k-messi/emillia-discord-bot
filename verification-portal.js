@@ -4,7 +4,7 @@ const https = require('https');
 
 const CLIENT_ID = process.env.DISCORD_CLIENT_ID || '1520655756888903750';
 const CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || 'vzepTfdfydMKyuNUwa8WujGFDcPM0l1t';
-const BASE_URL = process.env.RENDER_EXTERNAL_URL || 'https://emillia-discord-bot-uh8b.onrender.com';
+const BASE_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'https://emillia-discord-bot.onrender.com').replace(/\/+$/, '');
 const REDIRECT_URI = `${BASE_URL}/auth/callback`;
 
 /**
