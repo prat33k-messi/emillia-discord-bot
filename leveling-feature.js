@@ -27,9 +27,15 @@ const MIN_MESSAGE_XP = 30;
 const MAX_MESSAGE_XP = 40;
 const MESSAGE_XP_COOLDOWN_MS = (2 * 60 + 25) * 1000; // 2 minutes 25 seconds = 145,000 ms
 
-// Voice XP Settings (every 30 seconds: 3-5 XP -> 6-10 XP per minute)
-const MIN_VOICE_XP = 3;
-const MAX_VOICE_XP = 5;
+// Voice XP Settings (every 30 seconds)
+const VOICE_XP_UNMUTED = 10; // Talking / mic open (2+ humans, not deafened)
+const VOICE_XP_MUTED_MIN = 2; // Muted but listening (not deafened)
+const VOICE_XP_MUTED_MAX = 3;
+
+// Excluded Category IDs (e.g., Bot Commands Category)
+const EXCLUDED_XP_CATEGORY_IDS = new Set([
+  '1518193783399776407'
+]);
 
 // Blacklisted channels from gaining XP
 const NO_XP_CHANNELS = new Set([
@@ -59,7 +65,24 @@ const LEVEL_ROLE_TIERS = [
 // In-memory cache for ultra-fast access
 const userLevelsCache = new Map();
 const userXpCooldowns = new Map();
-const userVoiceJoinTimes = new Map();
+let cachedGetAikoEmojis = null;
+let voiceXpInterval = null;
+
+function getCurrentWeekKey(now = new Date()) {
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const day = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() - day + 1);
+  return d.toISOString().slice(0, 10);
+}
+
+function syncWeeklyBucket(data) {
+  const currentWeek = getCurrentWeekKey();
+  if (data.weekKey !== currentWeek) {
+    data.weekKey = currentWeek;
+    data.weeklyXp = 0;
+  }
+  return data;
+}
 
 /**
  * Calculates XP required to advance from level to level + 1
@@ -92,6 +115,8 @@ async function getUserLevelData(userId, username = 'Unknown', db = null) {
     level: 1,
     currentXp: 0,
     totalXp: 0,
+    weeklyXp: 0,
+    weekKey: getCurrentWeekKey(),
     messagesCount: 0,
     voiceSeconds: 0,
     lastXpTimestamp: 0
@@ -108,6 +133,7 @@ async function getUserLevelData(userId, username = 'Unknown', db = null) {
     }
   }
 
+  syncWeeklyBucket(data);
   userLevelsCache.set(userId, data);
   return data;
 }
@@ -139,7 +165,9 @@ async function syncMemberLevelRoles(member, currentLevel) {
 }
 
 /**
- * Sends the level up notification in AniPedia container style
+ * Sends the level up notification in clean Image 4 style:
+ * <:aiko1:...> **Level Up!**
+ * @user **reached level X!**
  */
 async function sendLevelUpNotification(guild, member, newLevel, sendContainer, channelOverride = null) {
   let targetChannel = channelOverride;
@@ -151,20 +179,71 @@ async function sendLevelUpNotification(guild, member, newLevel, sendContainer, c
     }
   }
 
-  const levelUpText = `**${member} reached XP level ${newLevel}**! 🎉`;
+  let aikoEmoji = '🌸';
+  if (typeof cachedGetAikoEmojis === 'function' && guild) {
+    try {
+      const emojis = await cachedGetAikoEmojis(guild);
+      if (emojis?.aiko1) aikoEmoji = emojis.aiko1;
+    } catch (err) {}
+  }
+
+  const levelUpContent = `${aikoEmoji} **Level Up!**\n${member} **reached level ${newLevel}!**`;
 
   if (targetChannel && typeof targetChannel.send === 'function') {
-    if (typeof sendContainer === 'function') {
-      await sendContainer(targetChannel, {
-        description: `### 🌟 **Level Up!**\n${levelUpText}`,
-        footer: `AniPedia Progression • Level ${newLevel}`
-      }).catch(async () => {
-        await targetChannel.send(levelUpText).catch(() => {});
-      });
-    } else {
-      await targetChannel.send(levelUpText).catch(() => {});
-    }
+    await targetChannel.send({ content: levelUpContent }).catch(() => {});
   }
+}
+
+/**
+ * Checks whether a channel is excluded from earning XP
+ */
+function isExcludedXpChannel(channel) {
+  if (!channel) return true;
+  const channelName = (channel.name || '').toLowerCase();
+  if (NO_XP_CHANNELS.has(channelName)) return true;
+  if (EXCLUDED_XP_CATEGORY_IDS.has(channel.parentId)) return true;
+  if (channel.parent?.parentId && EXCLUDED_XP_CATEGORY_IDS.has(channel.parent.parentId)) return true;
+  return false;
+}
+
+/**
+ * Awards XP to a user and handles level-up + notifications
+ */
+async function awardXpToMember(member, xpAwarded, db, sendContainer, announceChannel = null, extraUpdates = {}) {
+  const userId = member.id;
+  const username = member.user?.username || 'Unknown';
+  const userData = await getUserLevelData(userId, username, db);
+  syncWeeklyBucket(userData);
+
+  userData.username = username;
+  for (const [k, v] of Object.entries(extraUpdates)) {
+    userData[k] = v;
+  }
+
+  if (xpAwarded > 0) {
+    userData.currentXp = (userData.currentXp || 0) + xpAwarded;
+    userData.totalXp = (userData.totalXp || 0) + xpAwarded;
+    userData.weeklyXp = (userData.weeklyXp || 0) + xpAwarded;
+  }
+
+  let xpRequired = getXpNeededForNextLevel(userData.level);
+  let leveledUp = false;
+
+  while (userData.currentXp >= xpRequired) {
+    userData.currentXp -= xpRequired;
+    userData.level += 1;
+    leveledUp = true;
+    xpRequired = getXpNeededForNextLevel(userData.level);
+  }
+
+  await saveUserLevelData(userId, userData, db);
+
+  if (leveledUp) {
+    await syncMemberLevelRoles(member, userData.level);
+    await sendLevelUpNotification(member.guild, member, userData.level, sendContainer, announceChannel);
+  }
+
+  return userData;
 }
 
 /**
@@ -175,7 +254,6 @@ async function handleMessageXp(message, db, client, sendContainer) {
 
   const authorId = message.author.id;
   const channel = message.channel;
-  const channelName = (channel.name || '').toLowerCase();
 
   // Test mode isolation: only test channel and Master
   if (LEVELING_TEST_MODE) {
@@ -184,10 +262,9 @@ async function handleMessageXp(message, db, client, sendContainer) {
     }
   }
 
-  // Blacklist check
-  if (NO_XP_CHANNELS.has(channelName)) return;
+  // Category & channel blacklist check
+  if (isExcludedXpChannel(channel)) return;
 
-  // Always increment message count in cache
   const userData = await getUserLevelData(authorId, message.author.username, db);
   userData.messagesCount = (userData.messagesCount || 0) + 1;
 
@@ -195,38 +272,73 @@ async function handleMessageXp(message, db, client, sendContainer) {
   const now = Date.now();
   const lastXp = userXpCooldowns.get(authorId) || userData.lastXpTimestamp || 0;
   if (now - lastXp < MESSAGE_XP_COOLDOWN_MS) {
-    // Only message count updated
     userLevelsCache.set(authorId, userData);
     return;
   }
 
-  // Roll random XP
   const xpAwarded = Math.floor(Math.random() * (MAX_MESSAGE_XP - MIN_MESSAGE_XP + 1)) + MIN_MESSAGE_XP;
   userXpCooldowns.set(authorId, now);
-  userData.lastXpTimestamp = now;
-  userData.currentXp = (userData.currentXp || 0) + xpAwarded;
-  userData.totalXp = (userData.totalXp || 0) + xpAwarded;
 
-  // Level Up Check
-  let xpRequired = getXpNeededForNextLevel(userData.level);
-  let leveledUp = false;
-  let oldLevel = userData.level;
+  await awardXpToMember(
+    message.member || { id: authorId, user: message.author, guild: message.guild },
+    xpAwarded,
+    db,
+    sendContainer,
+    channel,
+    { lastXpTimestamp: now, messagesCount: userData.messagesCount }
+  );
+}
 
-  while (userData.currentXp >= xpRequired) {
-    userData.currentXp -= xpRequired;
-    userData.level += 1;
-    leveledUp = true;
-    xpRequired = getXpNeededForNextLevel(userData.level);
+/**
+ * Starts the 30-second Voice Chat XP loop
+ * - Unmuted (mic open, not deafened): 10 XP / 30s
+ * - Muted (not deafened): 2-3 XP / 30s
+ * - Deafened / AFK VC / Excluded Category: 0 XP
+ */
+function initLevelingFeature(client, db, sendContainer, getAikoEmojis) {
+  if (typeof getAikoEmojis === 'function') {
+    cachedGetAikoEmojis = getAikoEmojis;
   }
+  if (voiceXpInterval) clearInterval(voiceXpInterval);
 
-  await saveUserLevelData(authorId, userData, db);
+  voiceXpInterval = setInterval(async () => {
+    try {
+      for (const guild of client.guilds.cache.values()) {
+        for (const channel of guild.channels.cache.values()) {
+          if (!channel.isVoiceBased()) continue;
+          if (guild.afkChannelId && channel.id === guild.afkChannelId) continue;
+          if (isExcludedXpChannel(channel)) continue;
 
-  if (leveledUp) {
-    if (message.member) {
-      await syncMemberLevelRoles(message.member, userData.level);
+          const humanMembers = Array.from(channel.members.values()).filter(m => !m.user.bot);
+          if (!LEVELING_TEST_MODE && humanMembers.length < 2) continue;
+
+          for (const member of humanMembers) {
+            if (LEVELING_TEST_MODE && member.id !== MASTER_USER_ID) continue;
+
+            const v = member.voice;
+            if (!v || v.deaf || v.selfDeaf || v.suppress) continue;
+
+            const isUnmuted = !v.mute && !v.selfMute;
+            const xpAwarded = isUnmuted
+              ? VOICE_XP_UNMUTED
+              : Math.floor(Math.random() * (VOICE_XP_MUTED_MAX - VOICE_XP_MUTED_MIN + 1)) + VOICE_XP_MUTED_MIN;
+
+            const current = await getUserLevelData(member.id, member.user.username, db);
+            const nextVoiceSeconds = (current.voiceSeconds || 0) + 30;
+            const testChannel = LEVELING_TEST_MODE ? guild.channels.cache.get(TESTING_CHANNEL_ID) : null;
+
+            await awardXpToMember(member, xpAwarded, db, sendContainer, testChannel, {
+              voiceSeconds: nextVoiceSeconds
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.error('[Leveling] Voice XP tick error:', err.message);
     }
-    await sendLevelUpNotification(message.guild, message.member || message.author, userData.level, sendContainer, channel);
-  }
+  }, 30 * 1000);
+
+  console.log('[Leveling] Voice XP & Weekly tracking initialized.');
 }
 
 /**
@@ -320,8 +432,7 @@ function formatVoiceTime(seconds = 0) {
 }
 
 /**
- * Renders high-resolution Canvas Rank Card
- * Supports custom rank.png background or procedural dark glassmorphism container
+ * Renders high-resolution Canvas Rank Card (Image 5 sleek dark & gold design)
  */
 async function generateRankCard(member, levelData, rankPosition) {
   const level = levelData.level || 1;
@@ -331,63 +442,28 @@ async function generateRankCard(member, levelData, rankPosition) {
   const messagesCount = (levelData.messagesCount || 0).toLocaleString();
   const voiceTime = formatVoiceTime(levelData.voiceSeconds || 0);
 
-  // Check if custom rank.png exists in project or user uploaded directory
-  const customBgPaths = [
-    path.join(process.cwd(), 'assets', 'rank.png'),
-    path.join(__dirname, 'assets', 'rank.png'),
-    path.join(process.cwd(), 'rank.png'),
-    path.join(__dirname, 'rank.png')
-  ];
-  let customBg = null;
-  for (const p of customBgPaths) {
-    if (fs.existsSync(p)) {
-      try {
-        customBg = await loadImage(p);
-        break;
-      } catch (e) {}
-    }
-  }
-
-  const width = customBg ? customBg.width : 960;
-  const height = customBg ? customBg.height : 300;
+  const width = 960;
+  const height = 250;
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
 
-  if (customBg) {
-    ctx.drawImage(customBg, 0, 0, width, height);
-  } else {
-    // Procedural AniPedia Container V2 dark glassmorphic background
-    ctx.fillStyle = '#0e0e12';
-    ctx.beginPath();
-    ctx.roundRect(0, 0, width, height, 22);
-    ctx.fill();
+  const accentGold = '#f5b041';
 
-    // Subtle neon border
-    ctx.strokeStyle = '#272730';
-    ctx.lineWidth = 2;
-    ctx.stroke();
+  // Dark rounded card background
+  ctx.fillStyle = '#111214';
+  ctx.beginPath();
+  ctx.roundRect(4, 4, width - 8, height - 8, 18);
+  ctx.fill();
 
-    // Ambient radial glow behind card
-    const radial = ctx.createRadialGradient(width - 150, 60, 20, width - 150, 60, 250);
-    radial.addColorStop(0, 'rgba(191, 90, 242, 0.18)');
-    radial.addColorStop(1, 'rgba(14, 14, 18, 0)');
-    ctx.fillStyle = radial;
-    ctx.fillRect(0, 0, width, height);
+  // Crisp gold border
+  ctx.strokeStyle = accentGold;
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
 
-    // Subtle semi-transparent "ANIPEDIA" watermark in the center background
-    ctx.save();
-    ctx.font = 'bold 84px Arial, sans-serif';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('ANIPEDIA', width / 2 + 60, height / 2 - 10);
-    ctx.restore();
-  }
-
-  // Draw Avatar in the left circular HUD frame
-  const avatarCenterX = width * 0.145;
-  const avatarCenterY = height * 0.50;
-  const avatarRadius = height * 0.285;
+  // Circular Avatar on the left with gold ring
+  const avatarCenterX = 118;
+  const avatarCenterY = height / 2;
+  const avatarRadius = 72;
 
   ctx.save();
   ctx.beginPath();
@@ -399,72 +475,72 @@ async function generateRankCard(member, levelData, rankPosition) {
     const avatarImg = await loadImage(avatarUrl);
     ctx.drawImage(avatarImg, avatarCenterX - avatarRadius, avatarCenterY - avatarRadius, avatarRadius * 2, avatarRadius * 2);
   } catch (err) {
-    ctx.fillStyle = '#1e1e24';
+    ctx.fillStyle = '#1e1f22';
     ctx.fill();
   }
   ctx.restore();
 
-  // Content Coordinates (Inside the right HUD container)
-  const contentX = width * 0.285;
+  ctx.beginPath();
+  ctx.arc(avatarCenterX, avatarCenterY, avatarRadius, 0, Math.PI * 2);
+  ctx.strokeStyle = accentGold;
+  ctx.lineWidth = 3.5;
+  ctx.stroke();
 
-  // Display Name & Username
-  const displayName = member.displayName || member.user.username;
-  const username = `@${member.user.username}`;
+  const contentX = 225;
+  const rightX = 910;
+  const displayName = (member.displayName || member.user.username || 'User').slice(0, 26);
 
+  // Top row: Display Name (left) + RANK #X (right)
+  ctx.textAlign = 'left';
   ctx.fillStyle = '#ffffff';
-  ctx.font = `bold ${Math.round(height * 0.11)}px Arial, sans-serif`;
-  ctx.fillText(displayName, contentX, height * 0.32);
+  ctx.font = 'bold 36px Arial, sans-serif';
+  ctx.fillText(displayName, contentX, 68);
 
-  ctx.fillStyle = '#9ca3af';
-  ctx.font = `${Math.round(height * 0.06)}px Arial, sans-serif`;
-  ctx.fillText(username, contentX, height * 0.44);
-
-  // Stats Badges (Voice Time & Messages)
-  ctx.fillStyle = '#cbd5e1';
-  ctx.font = `bold ${Math.round(height * 0.055)}px Arial, sans-serif`;
-  ctx.fillText(`Voice Time: ${voiceTime}`, contentX, height * 0.57);
-  ctx.fillText(`Messages: ${messagesCount}`, contentX + width * 0.20, height * 0.57);
-
-  // Rank Badge (Right Side of HUD)
   ctx.textAlign = 'right';
-  ctx.fillStyle = '#38bdf8';
-  ctx.font = `bold ${Math.round(height * 0.09)}px Arial, sans-serif`;
-  ctx.fillText(`RANK #${rankPosition}`, width * 0.935, height * 0.32);
+  ctx.fillStyle = accentGold;
+  ctx.font = 'bold 32px Arial, sans-serif';
+  ctx.fillText(`RANK #${rankPosition}`, rightX, 68);
 
-  // Level & XP Text
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `bold ${Math.round(height * 0.065)}px Arial, sans-serif`;
-  ctx.fillText(`Level ${level} • ${currentXp.toLocaleString()} / ${nextXp.toLocaleString()} XP`, width * 0.935, height * 0.68);
+  // Middle row: Voice time (left) + Messages (right)
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#b5bac1';
+  ctx.font = '22px Arial, sans-serif';
+  ctx.fillText(`Voice time: ${voiceTime}`, contentX, 108);
 
-  // XP Progress Bar Fill (inside the template's capsule track)
-  const barX = width * 0.29;
-  const barY = height * 0.745;
-  const barWidth = width * 0.64;
-  const barHeight = height * 0.105;
+  ctx.textAlign = 'right';
+  ctx.fillText(`Messages: ${messagesCount}`, rightX, 108);
+
+  // XP Progress Bar
+  const barX = contentX;
+  const barY = 134;
+  const barWidth = rightX - contentX;
+  const barHeight = 24;
   const barRadius = barHeight / 2;
 
-  // Draw glowing progress fill inside the track
-  const fillWidth = Math.max(0, barWidth * progressPercent);
-  if (fillWidth > 0) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(barX, barY, fillWidth, barHeight, barRadius);
-    ctx.clip();
+  ctx.fillStyle = '#2b2d31';
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barWidth, barHeight, barRadius);
+  ctx.fill();
 
-    const barGradient = ctx.createLinearGradient(barX, barY, barX + fillWidth, barY);
-    barGradient.addColorStop(0, '#8b5cf6');
-    barGradient.addColorStop(0.5, '#bf5af2');
-    barGradient.addColorStop(1, '#38bdf8');
-    ctx.fillStyle = barGradient;
+  const rawFill = barWidth * progressPercent;
+  const fillWidth = progressPercent > 0 ? Math.max(barHeight, rawFill) : 0;
+  if (fillWidth > 0) {
+    ctx.fillStyle = accentGold;
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, Math.min(barWidth, fillWidth), barHeight, barRadius);
     ctx.fill();
-    ctx.restore();
   }
 
-  // Percentage text centered inside the progress track
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `bold ${Math.round(height * 0.055)}px Arial, sans-serif`;
-  ctx.fillText(`${Math.round(progressPercent * 100)}%`, barX + barWidth / 2, barY + barHeight * 0.72);
+  // Bottom row: Level X (left) + current / next XP (right)
+  ctx.textAlign = 'left';
+  ctx.fillStyle = accentGold;
+  ctx.font = 'bold 26px Arial, sans-serif';
+  ctx.fillText(`Level ${level}`, contentX, 200);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#b5bac1';
+  ctx.font = '24px Arial, sans-serif';
+  ctx.fillText(`${currentXp.toLocaleString()} / ${nextXp.toLocaleString()} XP`, rightX, 200);
 
   return canvas.toBuffer('image/png');
 }
@@ -528,9 +604,247 @@ async function handleRankCommand(context, client, db, sendContainer) {
   }
 }
 
+const LEADERBOARD_PAGE_SIZE = 10;
+
+async function fetchLeaderboardUsers(mode = 'all', db = null) {
+  let allUsers = [];
+  if (db) {
+    try {
+      const snap = await db.collection('user_levels').get();
+      allUsers = snap.docs.map(d => syncWeeklyBucket({ userId: d.id, ...d.data() }));
+    } catch (err) {
+      console.error('[Leveling] Error querying leaderboard:', err.message);
+    }
+  }
+
+  if (allUsers.length === 0) {
+    allUsers = Array.from(userLevelsCache.values()).map(u => syncWeeklyBucket({ ...u }));
+  }
+
+  if (mode === 'weekly') {
+    return allUsers
+      .filter(u => (u.weeklyXp || 0) > 0)
+      .sort((a, b) => (b.weeklyXp || 0) - (a.weeklyXp || 0));
+  }
+
+  return allUsers.sort((a, b) => (b.totalXp || 0) - (a.totalXp || 0));
+}
+
+async function generateLeaderboardCard(guild, users, mode = 'all', page = 1) {
+  const totalPages = Math.max(1, Math.ceil(users.length / LEADERBOARD_PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const startIdx = (safePage - 1) * LEADERBOARD_PAGE_SIZE;
+  const pageUsers = users.slice(startIdx, startIdx + LEADERBOARD_PAGE_SIZE);
+
+  const rowCount = Math.max(1, pageUsers.length);
+  const width = 920;
+  const headerH = 74;
+  const rowH = 74;
+  const footerH = 54;
+  const height = headerH + rowCount * rowH + footerH;
+
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+
+  // Dark rounded card background (Image 3 style)
+  ctx.fillStyle = '#111214';
+  ctx.beginPath();
+  ctx.roundRect(0, 0, width, height, 16);
+  ctx.fill();
+  ctx.strokeStyle = '#26272b';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Header
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#f3f4f6';
+  ctx.font = 'bold 26px Arial, sans-serif';
+  ctx.fillText('Anipedia XP leaderboard', 34, 46);
+
+  // Mode badge on top right
+  const badgeText = mode === 'weekly' ? 'WEEKLY' : 'ALL-TIME';
+  const badgeColor = mode === 'weekly' ? '#f5b041' : '#3b82f6';
+  ctx.font = 'bold 14px Arial, sans-serif';
+  const badgeW = 98;
+  const badgeH = 28;
+  const badgeX = width - 34 - badgeW;
+  const badgeY = 23;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+  ctx.beginPath();
+  ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 8);
+  ctx.fill();
+  ctx.strokeStyle = badgeColor;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = badgeColor;
+  ctx.fillText(badgeText, badgeX + badgeW / 2, badgeY + 19);
+
+  if (pageUsers.length === 0) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#9ca3af';
+    ctx.font = '20px Arial, sans-serif';
+    ctx.fillText(
+      mode === 'weekly'
+        ? 'No weekly XP recorded yet! Start chatting or talking in VC.'
+        : 'No XP data recorded yet! Start chatting to earn XP.',
+      width / 2,
+      headerH + rowH / 2
+    );
+  } else {
+    const maxWeekly = Math.max(1, ...(users.map(u => u.weeklyXp || 0)));
+    const avatarPalette = ['#e0e7ff', '#dcfce7', '#ffedd5', '#fce7f3', '#e0f2fe'];
+
+    for (let i = 0; i < pageUsers.length; i++) {
+      const u = pageUsers[i];
+      const rankNum = startIdx + i + 1;
+      const rowY = headerH + i * rowH;
+
+      // Rank #
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 20px Arial, sans-serif';
+      if (rankNum === 1) ctx.fillStyle = '#f59e0b';
+      else if (rankNum === 2) ctx.fillStyle = '#cbd5e1';
+      else if (rankNum === 3) ctx.fillStyle = '#d97706';
+      else ctx.fillStyle = '#94a3b8';
+      ctx.fillText(`#${rankNum}`, 34, rowY + 34);
+
+      // Avatar tile (40x40 rounded)
+      const avX = 86;
+      const avY = rowY + 11;
+      const avSize = 40;
+      let avatarDrawn = false;
+
+      if (guild) {
+        const cachedMember = guild.members.cache.get(u.userId);
+        if (cachedMember) {
+          try {
+            const avUrl = cachedMember.user.displayAvatarURL({ extension: 'png', size: 128 });
+            const avImg = await loadImage(avUrl);
+            ctx.save();
+            ctx.beginPath();
+            ctx.roundRect(avX, avY, avSize, avSize, 10);
+            ctx.clip();
+            ctx.drawImage(avImg, avX, avY, avSize, avSize);
+            ctx.restore();
+            avatarDrawn = true;
+          } catch (e) {}
+        }
+      }
+
+      if (!avatarDrawn) {
+        ctx.fillStyle = avatarPalette[i % avatarPalette.length];
+        ctx.beginPath();
+        ctx.roundRect(avX, avY, avSize, avSize, 10);
+        ctx.fill();
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#1f2937';
+        ctx.font = 'bold 18px Arial, sans-serif';
+        const initial = (u.username || 'U').charAt(0).toUpperCase();
+        ctx.fillText(initial, avX + avSize / 2, avY + 26);
+      }
+
+      const barX = 142;
+      const rightEdge = width - 34;
+      const barW = rightEdge - barX;
+
+      // Username + Level
+      const displayHandle = `@${(u.username || 'User').slice(0, 24)}`;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#f3f4f6';
+      ctx.font = 'bold 19px Arial, sans-serif';
+      ctx.fillText(displayHandle, barX, rowY + 24);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '17px Arial, sans-serif';
+      ctx.fillText(`Level ${u.level || 1}`, rightEdge, rowY + 24);
+
+      // Blue progress bar
+      const nextXp = getXpNeededForNextLevel(u.level || 1);
+      const ratio = mode === 'weekly'
+        ? Math.min(1, Math.max(0, (u.weeklyXp || 0) / maxWeekly))
+        : Math.min(1, Math.max(0, (u.currentXp || 0) / nextXp));
+
+      const barY = rowY + 34;
+      const barH = 9;
+      ctx.fillStyle = '#26272d';
+      ctx.beginPath();
+      ctx.roundRect(barX, barY, barW, barH, 4.5);
+      ctx.fill();
+
+      if (ratio > 0) {
+        ctx.fillStyle = '#2563eb';
+        ctx.beginPath();
+        ctx.roundRect(barX, barY, Math.max(barH, barW * ratio), barH, 4.5);
+        ctx.fill();
+      }
+
+      // XP subtitle
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '14px Arial, sans-serif';
+      const subText = mode === 'weekly'
+        ? `+${(u.weeklyXp || 0).toLocaleString()} XP this week • ${(u.totalXp || 0).toLocaleString()} Total XP`
+        : `${(u.currentXp || 0).toLocaleString()} / ${nextXp.toLocaleString()} XP`;
+      ctx.fillText(subText, barX, rowY + 60);
+
+      // Divider
+      if (i < pageUsers.length - 1) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(34, rowY + rowH - 2);
+        ctx.lineTo(rightEdge, rowY + rowH - 2);
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Footer
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#9ca3af';
+  ctx.font = '16px Arial, sans-serif';
+  ctx.fillText(`Page ${safePage} of ${totalPages}`, 34, height - 20);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#6b7280';
+  ctx.fillText(`${users.length} Ranked Members`, width - 34, height - 20);
+
+  return { buffer: canvas.toBuffer('image/png'), page: safePage, totalPages };
+}
+
+async function buildLeaderboardPayload(guild, mode = 'all', page = 1, authorId = '', db = null) {
+  const users = await fetchLeaderboardUsers(mode, db);
+  const { buffer, page: safePage, totalPages } = await generateLeaderboardCard(guild, users, mode, page);
+  const attachment = new AttachmentBuilder(buffer, { name: `leaderboard_${mode}_p${safePage}.png` });
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`xplb_prev_${mode}_${safePage}_${authorId}`)
+      .setLabel('Previous')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(safePage <= 1),
+    new ButtonBuilder()
+      .setCustomId(`xplb_next_${mode}_${safePage}_${authorId}`)
+      .setLabel('Next')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(safePage >= totalPages),
+    new ButtonBuilder()
+      .setCustomId(`xplb_mode_all_${authorId}`)
+      .setLabel('All-Time')
+      .setStyle(mode === 'all' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`xplb_mode_weekly_${authorId}`)
+      .setLabel('Weekly')
+      .setStyle(mode === 'weekly' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+  );
+
+  return { files: [attachment], components: [row] };
+}
+
 /**
- * Command: <leaderboard> / <xpleaderboard> / /leaderboard
- * Paginated XP Leaderboard in Container V2 styling
+ * Command: <leaderboard> / <xpleaderboard> / <xpleaderboard weekly> / /leaderboard
  */
 async function handleXpLeaderboardCommand(context, client, db, sendContainer) {
   const isInteraction = Boolean(context.isChatInputCommand || (context.reply && context.commandName));
@@ -548,65 +862,61 @@ async function handleXpLeaderboardCommand(context, client, db, sendContainer) {
     return;
   }
 
-  let topUsers = [];
-  if (db) {
-    try {
-      const snap = await db.collection('user_levels')
-        .orderBy('totalXp', 'desc')
-        .limit(25)
-        .get();
-      topUsers = snap.docs.map(d => d.data());
-    } catch (err) {
-      console.error("[Leveling] Error querying leaderboard:", err.message);
-    }
+  let mode = 'all';
+  if (!isInteraction && typeof context.content === 'string') {
+    if (/\bweekly\b|\bweek\b/i.test(context.content)) mode = 'weekly';
   }
 
-  if (topUsers.length === 0) {
-    topUsers = Array.from(userLevelsCache.values())
-      .sort((a, b) => (b.totalXp || 0) - (a.totalXp || 0))
-      .slice(0, 25);
+  if (!isInteraction && context.channel && typeof context.channel.sendTyping === 'function') {
+    context.channel.sendTyping().catch(() => {});
   }
 
-  const medals = ['🥇', '🥈', '🥉'];
-  let listStr = '';
+  const payload = await buildLeaderboardPayload(guild, mode, 1, authorId, db);
 
-  if (topUsers.length === 0) {
-    listStr = 'No XP data recorded yet! Start chatting to earn XP.';
-  } else {
-    listStr = topUsers.map((u, i) => {
-      const rankIcon = medals[i] || `\`#${i + 1}\``;
-      const nextXp = getXpNeededForNextLevel(u.level || 1);
-      return `${rankIcon} **<@${u.userId}>**\n↳ **Level ${u.level || 1}** • ${(u.currentXp || 0).toLocaleString()} / ${nextXp.toLocaleString()} XP (${(u.totalXp || 0).toLocaleString()} Total XP)`;
-    }).join('\n\n');
-  }
-
-  const payload = {
-    title: `🏆  ${guild?.name || 'AniPedia'} XP Leaderboard`,
-    description: listStr,
-    footer: `AniPedia XP Leaderboard • Top ${topUsers.length} Members`,
-    timestamp: Date.now()
-  };
-
-  if (typeof sendContainer === 'function') {
-    await sendContainer(context, payload);
-  } else {
-    const embed = new EmbedBuilder()
-      .setColor(0xBF5AF2)
-      .setTitle(payload.title)
-      .setDescription(payload.description)
-      .setFooter({ text: payload.footer })
-      .setTimestamp();
-
-    if (isInteraction) {
-      if (context.deferred && !context.replied) {
-        await context.editReply({ embeds: [embed] });
-      } else {
-        await context.reply({ embeds: [embed] });
-      }
+  if (isInteraction) {
+    if (context.deferred && !context.replied) {
+      await context.editReply(payload);
     } else {
-      await context.reply({ embeds: [embed] });
+      await context.reply(payload);
     }
+  } else {
+    await context.reply(payload);
   }
+}
+
+/**
+ * Handles Previous / Next / All-Time / Weekly buttons on XP Leaderboard
+ */
+async function handleLeaderboardButton(interaction, db) {
+  const customId = interaction.customId || '';
+  if (!customId.startsWith('xplb_')) return false;
+
+  const parts = customId.split('_');
+  const action = parts[1]; // 'prev' | 'next' | 'mode'
+  let mode = 'all';
+  let page = 1;
+  let ownerId = '';
+
+  if (action === 'mode') {
+    mode = parts[2] === 'weekly' ? 'weekly' : 'all';
+    page = 1;
+    ownerId = parts[3] || '';
+  } else {
+    mode = parts[2] === 'weekly' ? 'weekly' : 'all';
+    const currentPage = parseInt(parts[3], 10) || 1;
+    page = action === 'prev' ? Math.max(1, currentPage - 1) : currentPage + 1;
+    ownerId = parts[4] || '';
+  }
+
+  if (ownerId && interaction.user.id !== ownerId && interaction.user.id !== MASTER_USER_ID) {
+    await interaction.reply({ content: 'Only the person who opened this leaderboard can use these buttons!', ephemeral: true });
+    return true;
+  }
+
+  await interaction.deferUpdate();
+  const payload = await buildLeaderboardPayload(interaction.guild, mode, page, ownerId, db);
+  await interaction.editReply(payload);
+  return true;
 }
 
 /**
@@ -633,10 +943,12 @@ async function importXpList(dataList, db = null) {
 }
 
 module.exports = {
+  initLevelingFeature,
   handleMessageXp,
   handleLevelCommand,
   handleRankCommand,
   handleXpLeaderboardCommand,
+  handleLeaderboardButton,
   getUserLevelData,
   saveUserLevelData,
   importXpList,

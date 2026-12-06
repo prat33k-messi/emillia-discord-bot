@@ -7,7 +7,7 @@ const { initVerificationPortal } = require('./verification-portal');
 const { initLoyalTagSystem, sweepAllMembersLoyalRole } = require('./loyal-tag-feature');
 const { initArcaneFeature, recordArcaneAura, recordArcaneIq, handleArcaneLeaderboardCommand, resetArcaneAura, resetArcaneIq } = require('./arcane-feature');
 const { initRelationshipFeature, handleRelationshipCommand, handleRelationshipButton } = require('./relationship-feature');
-const { handleMessageXp, handleLevelCommand, handleRankCommand, handleXpLeaderboardCommand } = require('./leveling-feature');
+const { initLevelingFeature, handleMessageXp, handleLevelCommand, handleRankCommand, handleXpLeaderboardCommand, handleLeaderboardButton } = require('./leveling-feature');
 const { initBumpFeature, handleBumpMessage, handleBumpCheckCommand, BUMP_CHANNEL_ID } = require('./bump-feature');
 const { initBlacklistFeature, handleBlacklistedWords, handleBlacklistCommand } = require('./blacklist-feature');
 const fs = require('fs');
@@ -591,6 +591,7 @@ async function executeUnverifiedKick(guild, mode = 'trial') {
 
 client.once('ready', async () => {
   console.log(`Logged in as ${client.user.tag}!`);
+  initLevelingFeature(client, db, sendContainer, getAikoEmojis);
 
   if (db) {
     try {
@@ -8100,6 +8101,10 @@ client.on('interactionCreate', async (interaction) => {
     }
     if (interaction.customId.startsWith('rel_')) {
       const handled = await handleRelationshipButton(interaction, client, db, sendContainer);
+      if (handled) return;
+    }
+    if (interaction.customId.startsWith('xplb_')) {
+      const handled = await handleLeaderboardButton(interaction, db);
       if (handled) return;
     }
     if (interaction.customId.startsWith('enforce_verify_run_')) {
