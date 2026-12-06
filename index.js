@@ -5853,7 +5853,8 @@ client.on('messageCreate', async (message) => {
     'purge', 'clean',
     'inviteinfo', 'checkinvites', 'revokeinvites', 'deleteinvites',
     'alt', 'alts', 'ip', 'verification', 'enforceverify', 'auditverify', 'verifyaudit', 'checkverify',
-    'unverified', 'unverifiedkick', 'blacklist', 'badwords', 'reset', 'adminhelp'
+    'unverified', 'unverifiedkick', 'blacklist', 'badwords', 'reset', 'adminhelp',
+    'afk', 'afks'
   ]);
   if (startsWithPrefix && message.channel.id === RESTRICTED_GENERAL_CHANNEL_ID && !MODERATION_COMMANDS.has(firstCmdWord)) {
     if (!(await enforceAikoChannel(message, message.author.id))) return;
@@ -8425,7 +8426,7 @@ client.on('interactionCreate', async (interaction) => {
   const SLASH_MODERATION_COMMANDS = new Set([
     'warn', 'warns', 'clearwarntemp', 'clearwarnperm', 'leaderboard',
     'timeout', 'untimeout', 'jail', 'unjail', 'kick', 'ban', 'unban',
-    'purge', 'inviteinfo', 'adminhelp'
+    'purge', 'inviteinfo', 'adminhelp', 'afk'
   ]);
   if (channel?.id === RESTRICTED_GENERAL_CHANNEL_ID && !SLASH_MODERATION_COMMANDS.has(commandName)) {
     if (!(await enforceAikoChannel(interaction, user.id))) return;
