@@ -8,6 +8,7 @@ const { initLoyalTagSystem, sweepAllMembersLoyalRole } = require('./loyal-tag-fe
 const { initArcaneFeature, recordArcaneAura, recordArcaneIq, handleArcaneLeaderboardCommand, resetArcaneAura, resetArcaneIq } = require('./arcane-feature');
 const { initRelationshipFeature, handleRelationshipCommand, handleRelationshipButton } = require('./relationship-feature');
 const { initLevelingFeature, handleMessageXp, handleLevelCommand, handleRankCommand, handleXpLeaderboardCommand, handleLeaderboardButton } = require('./leveling-feature');
+const { initAikoCoinsFeature, handleMessageCoins, handleAikoCoinsCommand } = require('./aiko-coins-feature');
 const { initBumpFeature, handleBumpMessage, handleBumpCheckCommand, BUMP_CHANNEL_ID } = require('./bump-feature');
 const { initBlacklistFeature, handleBlacklistedWords, handleBlacklistCommand } = require('./blacklist-feature');
 const fs = require('fs');
@@ -592,6 +593,7 @@ async function executeUnverifiedKick(guild, mode = 'trial') {
 client.once('ready', async () => {
   console.log(`Logged in as ${client.user.tag}!`);
   initLevelingFeature(client, db, sendContainer, getAikoEmojis);
+  initAikoCoinsFeature(client, db).catch(err => console.error('[AikoCoins] Init error:', err.message));
 
   if (db) {
     try {
@@ -5802,6 +5804,7 @@ client.on('messageCreate', async (message) => {
 
   // Automatic Leveling & Message XP tracking (Isolated to test channel during test mode)
   await handleMessageXp(message, db, client, sendContainer).catch(err => console.error('[Leveling] Message XP Error:', err.message));
+  await handleMessageCoins(message, db).catch(err => console.error('[AikoCoins] Message Coin Error:', err.message));
 
   const trimmedContent = message.content.trim();
 
@@ -6540,6 +6543,10 @@ client.on('messageCreate', async (message) => {
     );
     if (isXpLeaderboardCmd) {
       await handleXpLeaderboardCommand(message, client, db, sendContainer);
+      return;
+    }
+
+    if (startsWithPrefix && await handleAikoCoinsCommand(message, client, db, sendContainer)) {
       return;
     }
 
