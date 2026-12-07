@@ -25,7 +25,7 @@ const CURVE_FACTOR = 200;
 // Message XP Settings
 const MIN_MESSAGE_XP = 30;
 const MAX_MESSAGE_XP = 40;
-const MESSAGE_XP_COOLDOWN_MS = (2 * 60 + 25) * 1000; // 2 minutes 25 seconds = 145,000 ms
+const MESSAGE_XP_COOLDOWN_MS = 60 * 1000; // 1 minute cooldown
 
 // Voice XP Settings (every 30 seconds)
 const VOICE_XP_UNMUTED = 10; // Talking / mic open (2+ humans, not deafened)
