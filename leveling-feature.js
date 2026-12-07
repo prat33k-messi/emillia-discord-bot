@@ -431,8 +431,98 @@ function formatVoiceTime(seconds = 0) {
   return `${minutes}m`;
 }
 
+const CARD_FONT = "'DejaVu Sans', 'Liberation Sans', 'Noto Sans', 'Segoe UI', sans-serif";
+
+function rgbToHsl(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  let h = 0, s = 0;
+  const l = (max + min) / 2;
+  if (max !== min) {
+    const d = max - min;
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    switch (max) {
+      case r: h = (g - b) / d + (g < b ? 6 : 0); break;
+      case g: h = (b - r) / d + 2; break;
+      case b: h = (r - g) / d + 4; break;
+    }
+    h /= 6;
+  }
+  return [h, s, l];
+}
+
+function hslToHex(h, s, l) {
+  const hue2rgb = (p, q, t) => {
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  let r, g, b;
+  if (s === 0) {
+    r = g = b = l;
+  } else {
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    r = hue2rgb(p, q, h + 1 / 3);
+    g = hue2rgb(p, q, h);
+    b = hue2rgb(p, q, h - 1 / 3);
+  }
+  const toHex = x => Math.round(x * 255).toString(16).padStart(2, '0');
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function extractVibrantColorFromImage(img, fallbackHex = '#f5b041') {
+  if (!img) return fallbackHex;
+  try {
+    const sampleSize = 24;
+    const c = createCanvas(sampleSize, sampleSize);
+    const sctx = c.getContext('2d');
+    sctx.drawImage(img, 0, 0, sampleSize, sampleSize);
+    const data = sctx.getImageData(0, 0, sampleSize, sampleSize).data;
+
+    const buckets = new Map();
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
+      if (a < 128) continue;
+      const [h, s, l] = rgbToHsl(r, g, b);
+      if (s < 0.25 || l < 0.16 || l > 0.88) continue;
+
+      const key = `${r >> 4}_${g >> 4}_${b >> 4}`;
+      const weight = (s * s) * (1 - Math.abs(l - 0.52));
+      const prev = buckets.get(key) || { rSum: 0, gSum: 0, bSum: 0, count: 0, score: 0 };
+      prev.rSum += r;
+      prev.gSum += g;
+      prev.bSum += b;
+      prev.count += 1;
+      prev.score += weight;
+      buckets.set(key, prev);
+    }
+
+    if (buckets.size === 0) return fallbackHex;
+
+    let best = null;
+    for (const bucket of buckets.values()) {
+      if (!best || bucket.score > best.score) best = bucket;
+    }
+    if (!best || best.count === 0) return fallbackHex;
+
+    const avgR = Math.round(best.rSum / best.count);
+    const avgG = Math.round(best.gSum / best.count);
+    const avgB = Math.round(best.bSum / best.count);
+    const [h, s, l] = rgbToHsl(avgR, avgG, avgB);
+    const boostedS = Math.max(0.68, Math.min(0.95, s));
+    const boostedL = Math.max(0.52, Math.min(0.66, l));
+    return hslToHex(h, boostedS, boostedL);
+  } catch (err) {
+    return fallbackHex;
+  }
+}
+
 /**
- * Renders high-resolution Canvas Rank Card (Image 5 sleek dark & gold design)
+ * Renders high-resolution Canvas Rank Card (Image 5 sleek dark design with vibrant PFP accent)
  */
 async function generateRankCard(member, levelData, rankPosition) {
   const level = levelData.level || 1;
@@ -447,7 +537,14 @@ async function generateRankCard(member, levelData, rankPosition) {
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
 
-  const accentGold = '#f5b041';
+  let avatarImg = null;
+  try {
+    const avatarUrl = member.user.displayAvatarURL({ extension: 'png', size: 512 });
+    avatarImg = await loadImage(avatarUrl);
+  } catch (err) {}
+
+  const roleFallback = (member.displayHexColor && member.displayHexColor !== '#000000') ? member.displayHexColor : '#f5b041';
+  const accentColor = extractVibrantColorFromImage(avatarImg, roleFallback);
 
   // Dark rounded card background
   ctx.fillStyle = '#111214';
@@ -455,12 +552,12 @@ async function generateRankCard(member, levelData, rankPosition) {
   ctx.roundRect(4, 4, width - 8, height - 8, 18);
   ctx.fill();
 
-  // Crisp gold border
-  ctx.strokeStyle = accentGold;
+  // Crisp vibrant accent border
+  ctx.strokeStyle = accentColor;
   ctx.lineWidth = 2.5;
   ctx.stroke();
 
-  // Circular Avatar on the left with gold ring
+  // Circular Avatar on the left with vibrant ring
   const avatarCenterX = 118;
   const avatarCenterY = height / 2;
   const avatarRadius = 72;
@@ -470,11 +567,9 @@ async function generateRankCard(member, levelData, rankPosition) {
   ctx.arc(avatarCenterX, avatarCenterY, avatarRadius, 0, Math.PI * 2);
   ctx.clip();
 
-  try {
-    const avatarUrl = member.user.displayAvatarURL({ extension: 'png', size: 512 });
-    const avatarImg = await loadImage(avatarUrl);
+  if (avatarImg) {
     ctx.drawImage(avatarImg, avatarCenterX - avatarRadius, avatarCenterY - avatarRadius, avatarRadius * 2, avatarRadius * 2);
-  } catch (err) {
+  } else {
     ctx.fillStyle = '#1e1f22';
     ctx.fill();
   }
@@ -482,7 +577,7 @@ async function generateRankCard(member, levelData, rankPosition) {
 
   ctx.beginPath();
   ctx.arc(avatarCenterX, avatarCenterY, avatarRadius, 0, Math.PI * 2);
-  ctx.strokeStyle = accentGold;
+  ctx.strokeStyle = accentColor;
   ctx.lineWidth = 3.5;
   ctx.stroke();
 
@@ -493,18 +588,18 @@ async function generateRankCard(member, levelData, rankPosition) {
   // Top row: Display Name (left) + RANK #X (right)
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 36px Arial, sans-serif';
+  ctx.font = `bold 36px ${CARD_FONT}`;
   ctx.fillText(displayName, contentX, 68);
 
   ctx.textAlign = 'right';
-  ctx.fillStyle = accentGold;
-  ctx.font = 'bold 32px Arial, sans-serif';
+  ctx.fillStyle = accentColor;
+  ctx.font = `bold 32px ${CARD_FONT}`;
   ctx.fillText(`RANK #${rankPosition}`, rightX, 68);
 
   // Middle row: Voice time (left) + Messages (right)
   ctx.textAlign = 'left';
   ctx.fillStyle = '#b5bac1';
-  ctx.font = '22px Arial, sans-serif';
+  ctx.font = `22px ${CARD_FONT}`;
   ctx.fillText(`Voice time: ${voiceTime}`, contentX, 108);
 
   ctx.textAlign = 'right';
@@ -525,7 +620,7 @@ async function generateRankCard(member, levelData, rankPosition) {
   const rawFill = barWidth * progressPercent;
   const fillWidth = progressPercent > 0 ? Math.max(barHeight, rawFill) : 0;
   if (fillWidth > 0) {
-    ctx.fillStyle = accentGold;
+    ctx.fillStyle = accentColor;
     ctx.beginPath();
     ctx.roundRect(barX, barY, Math.min(barWidth, fillWidth), barHeight, barRadius);
     ctx.fill();
@@ -533,13 +628,13 @@ async function generateRankCard(member, levelData, rankPosition) {
 
   // Bottom row: Level X (left) + current / next XP (right)
   ctx.textAlign = 'left';
-  ctx.fillStyle = accentGold;
-  ctx.font = 'bold 26px Arial, sans-serif';
+  ctx.fillStyle = accentColor;
+  ctx.font = `bold 26px ${CARD_FONT}`;
   ctx.fillText(`Level ${level}`, contentX, 200);
 
   ctx.textAlign = 'right';
   ctx.fillStyle = '#b5bac1';
-  ctx.font = '24px Arial, sans-serif';
+  ctx.font = `24px ${CARD_FONT}`;
   ctx.fillText(`${currentXp.toLocaleString()} / ${nextXp.toLocaleString()} XP`, rightX, 200);
 
   return canvas.toBuffer('image/png');
@@ -658,13 +753,13 @@ async function generateLeaderboardCard(guild, users, mode = 'all', page = 1) {
   // Header
   ctx.textAlign = 'left';
   ctx.fillStyle = '#f3f4f6';
-  ctx.font = 'bold 26px Arial, sans-serif';
+  ctx.font = 'bold 26px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
   ctx.fillText('Anipedia XP leaderboard', 34, 46);
 
   // Mode badge on top right
   const badgeText = mode === 'weekly' ? 'WEEKLY' : 'ALL-TIME';
   const badgeColor = mode === 'weekly' ? '#f5b041' : '#3b82f6';
-  ctx.font = 'bold 14px Arial, sans-serif';
+  ctx.font = 'bold 14px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
   const badgeW = 98;
   const badgeH = 28;
   const badgeX = width - 34 - badgeW;
@@ -683,7 +778,7 @@ async function generateLeaderboardCard(guild, users, mode = 'all', page = 1) {
   if (pageUsers.length === 0) {
     ctx.textAlign = 'center';
     ctx.fillStyle = '#9ca3af';
-    ctx.font = '20px Arial, sans-serif';
+    ctx.font = '20px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
     ctx.fillText(
       mode === 'weekly'
         ? 'No weekly XP recorded yet! Start chatting or talking in VC.'
@@ -702,7 +797,7 @@ async function generateLeaderboardCard(guild, users, mode = 'all', page = 1) {
 
       // Rank #
       ctx.textAlign = 'left';
-      ctx.font = 'bold 20px Arial, sans-serif';
+      ctx.font = 'bold 20px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
       if (rankNum === 1) ctx.fillStyle = '#f59e0b';
       else if (rankNum === 2) ctx.fillStyle = '#cbd5e1';
       else if (rankNum === 3) ctx.fillStyle = '#d97706';
@@ -739,7 +834,7 @@ async function generateLeaderboardCard(guild, users, mode = 'all', page = 1) {
         ctx.fill();
         ctx.textAlign = 'center';
         ctx.fillStyle = '#1f2937';
-        ctx.font = 'bold 18px Arial, sans-serif';
+        ctx.font = 'bold 18px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
         const initial = (u.username || 'U').charAt(0).toUpperCase();
         ctx.fillText(initial, avX + avSize / 2, avY + 26);
       }
@@ -752,12 +847,12 @@ async function generateLeaderboardCard(guild, users, mode = 'all', page = 1) {
       const displayHandle = `@${(u.username || 'User').slice(0, 24)}`;
       ctx.textAlign = 'left';
       ctx.fillStyle = '#f3f4f6';
-      ctx.font = 'bold 19px Arial, sans-serif';
+      ctx.font = 'bold 19px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
       ctx.fillText(displayHandle, barX, rowY + 24);
 
       ctx.textAlign = 'right';
       ctx.fillStyle = '#9ca3af';
-      ctx.font = '17px Arial, sans-serif';
+      ctx.font = '17px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
       ctx.fillText(`Level ${u.level || 1}`, rightEdge, rowY + 24);
 
       // Blue progress bar
@@ -783,7 +878,7 @@ async function generateLeaderboardCard(guild, users, mode = 'all', page = 1) {
       // XP subtitle
       ctx.textAlign = 'left';
       ctx.fillStyle = '#9ca3af';
-      ctx.font = '14px Arial, sans-serif';
+      ctx.font = '14px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
       const subText = mode === 'weekly'
         ? `+${(u.weeklyXp || 0).toLocaleString()} XP this week • ${(u.totalXp || 0).toLocaleString()} Total XP`
         : `${(u.currentXp || 0).toLocaleString()} / ${nextXp.toLocaleString()} XP`;
@@ -804,7 +899,7 @@ async function generateLeaderboardCard(guild, users, mode = 'all', page = 1) {
   // Footer
   ctx.textAlign = 'left';
   ctx.fillStyle = '#9ca3af';
-  ctx.font = '16px Arial, sans-serif';
+  ctx.font = '16px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
   ctx.fillText(`Page ${safePage} of ${totalPages}`, 34, height - 20);
 
   ctx.textAlign = 'right';
