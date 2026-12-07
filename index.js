@@ -9,6 +9,7 @@ const { initArcaneFeature, recordArcaneAura, recordArcaneIq, handleArcaneLeaderb
 const { initRelationshipFeature, handleRelationshipCommand, handleRelationshipButton } = require('./relationship-feature');
 const { initLevelingFeature, handleMessageXp, handleLevelCommand, handleRankCommand, handleXpLeaderboardCommand, handleLeaderboardButton } = require('./leveling-feature');
 const { initAikoCoinsFeature, handleMessageCoins, handleAikoCoinsCommand } = require('./aiko-coins-feature');
+const { maybeSpawnCoinDrop, handleShopAndGamesCommand, handleShopAndGamesButton } = require('./aiko-shop-games');
 const { initBumpFeature, handleBumpMessage, handleBumpCheckCommand, BUMP_CHANNEL_ID } = require('./bump-feature');
 const { initBlacklistFeature, handleBlacklistedWords, handleBlacklistCommand } = require('./blacklist-feature');
 const fs = require('fs');
@@ -5805,6 +5806,7 @@ client.on('messageCreate', async (message) => {
   // Automatic Leveling & Message XP tracking (Isolated to test channel during test mode)
   await handleMessageXp(message, db, client, sendContainer).catch(err => console.error('[Leveling] Message XP Error:', err.message));
   await handleMessageCoins(message, db).catch(err => console.error('[AikoCoins] Message Coin Error:', err.message));
+  await maybeSpawnCoinDrop(message, db, sendContainer).catch(err => console.error('[AikoShop] Drop Error:', err.message));
 
   const trimmedContent = message.content.trim();
 
@@ -6547,6 +6549,10 @@ client.on('messageCreate', async (message) => {
     }
 
     if (startsWithPrefix && await handleAikoCoinsCommand(message, client, db, sendContainer)) {
+      return;
+    }
+
+    if (startsWithPrefix && await handleShopAndGamesCommand(message, client, db, sendContainer)) {
       return;
     }
 
@@ -8112,6 +8118,10 @@ client.on('interactionCreate', async (interaction) => {
     }
     if (interaction.customId.startsWith('xplb_')) {
       const handled = await handleLeaderboardButton(interaction, db);
+      if (handled) return;
+    }
+    if (interaction.customId.startsWith('aiko_drop_') || interaction.customId.startsWith('aiko_bj_') || interaction.customId.startsWith('aiko_trade_')) {
+      const handled = await handleShopAndGamesButton(interaction, db);
       if (handled) return;
     }
     if (interaction.customId.startsWith('enforce_verify_run_')) {
