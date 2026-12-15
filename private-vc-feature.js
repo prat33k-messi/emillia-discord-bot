@@ -85,20 +85,28 @@ function buildControlPanel(channelId, state) {
       .setLabel('Private')
       .setStyle(isPrivate ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
+      .setCustomId(`pvc_hide_${channelId}`)
+      .setLabel(state.hidden ? 'Show VC' : 'Ghost')
+      .setStyle(state.hidden ? ButtonStyle.Success : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`pvc_muteall_${channelId}`)
+      .setLabel(state.muteAll ? 'Unmute All' : 'Mute All')
+      .setStyle(state.muteAll ? ButtonStyle.Success : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`pvc_status_${channelId}`)
+      .setLabel('Set Status')
+      .setStyle(ButtonStyle.Secondary)
+  );
+
+  const row2 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
       .setCustomId(`pvc_rename_${channelId}`)
       .setLabel('Rename')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`pvc_limit_${channelId}`)
       .setLabel('Set Limit')
-      .setStyle(ButtonStyle.Secondary)
-  );
-
-  const row2 = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`pvc_hide_${channelId}`)
-      .setLabel(state.hidden ? 'Unhide' : 'Hide')
-      .setStyle(state.hidden ? ButtonStyle.Success : ButtonStyle.Secondary),
+      .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`pvc_permit_${channelId}`)
       .setLabel('Permit User')
@@ -106,22 +114,31 @@ function buildControlPanel(channelId, state) {
     new ButtonBuilder()
       .setCustomId(`pvc_block_${channelId}`)
       .setLabel('Kick / Block')
-      .setStyle(ButtonStyle.Danger),
+      .setStyle(ButtonStyle.Danger)
+  );
+
+  const row3 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`pvc_transfer_${channelId}`)
+      .setLabel('Transfer')
+      .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`pvc_delete_${channelId}`)
       .setLabel('Delete VC')
       .setStyle(ButtonStyle.Danger)
   );
 
+  const statusLine = state.status ? `\nStatus: **${state.status}**` : '';
+
   return buildContainer({
     title: 'Private VC Controls',
     description:
       `Owner: <@${state.ownerId}>\n` +
-      `Mode: **${isPrivate ? 'Private' : 'Public'}** | Visibility: **${state.hidden ? 'Hidden' : 'Visible'}**\n\n` +
-      `When **Private**, only you and permitted users can join. Others can run \`<joinvc @you\` to send a join request right here.\n` +
-      `When **Public**, anyone can join freely. The VC deletes automatically when empty.`,
+      `Mode: **${isPrivate ? 'Private' : 'Public'}** | Visibility: **${state.hidden ? 'Ghost (Hidden)' : 'Visible'}** | Chill: **${state.muteAll ? 'Muted All' : 'Open'}**${statusLine}\n\n` +
+      `When **Private**, others can run \`<joinvc @you\` to send a join request here.\n` +
+      `Type \`<buttonvc\` inside this VC chat anytime to bring this panel back to the bottom. The VC deletes automatically when empty.`,
     footer: 'AniPedia Nitro Private VC',
-    components: [row1, row2]
+    components: [row1, row2, row3]
   });
 }
 
@@ -139,9 +156,23 @@ async function handlePrivateVcCommand(message, sendContainer) {
   const parts = clean.split(/\s+/);
   const cmd = (parts[0] || '').toLowerCase();
 
-  if (cmd !== 'privatevc' && cmd !== 'joinvc') return false;
+  if (cmd !== 'privatevc' && cmd !== 'joinvc' && cmd !== 'buttonvc') return false;
 
   const guild = message.guild;
+
+  // <buttonvc — ONLY works inside an active private VC's own text chat
+  if (cmd === 'buttonvc') {
+    const state = activePrivateVcs.get(message.channel.id);
+    if (!state) return true; // Silently ignore outside private VCs
+
+    if (message.author.id !== state.ownerId && message.author.id !== MASTER_USER_ID) {
+      await sendContainer(message, 'Only the owner of this private voice channel can use `<buttonvc`.');
+      return true;
+    }
+
+    await message.channel.send(buildControlPanel(message.channel.id, state)).catch(() => {});
+    return true;
+  }
 
   // <joinvc @owner — send join request to owner inside their Private VC chat
   if (cmd === 'joinvc') {
@@ -258,7 +289,9 @@ async function handlePrivateVcCommand(message, sendContainer) {
       ownerId,
       guildId: guild.id,
       mode: 'private',
-      hidden: false
+      hidden: false,
+      muteAll: false,
+      status: ''
     };
     activePrivateVcs.set(newVc.id, state);
     ownerToVcId.set(ownerId, newVc.id);
@@ -388,6 +421,53 @@ async function handlePrivateVcButton(interaction) {
     return true;
   }
 
+  if (action === 'muteall') {
+    state.muteAll = !state.muteAll;
+    for (const m of channel.members.values()) {
+      if (m.user.bot || m.id === state.ownerId) continue;
+      await m.voice.setMute(state.muteAll, 'Private VC Mute-All toggle').catch(() => {});
+    }
+    await interaction.update(buildControlPanel(channelId, state));
+    return true;
+  }
+
+  if (action === 'status') {
+    const modal = new ModalBuilder()
+      .setCustomId(`pvc_modal_status_${channelId}`)
+      .setTitle('Set VC Status / Topic')
+      .addComponents(
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder()
+            .setCustomId('vc_status')
+            .setLabel('Custom Status (leave empty to clear)')
+            .setStyle(TextInputStyle.Short)
+            .setMaxLength(100)
+            .setRequired(false)
+        )
+      );
+    await interaction.showModal(modal);
+    return true;
+  }
+
+  if (action === 'transfer') {
+    const modal = new ModalBuilder()
+      .setCustomId(`pvc_modal_transfer_${channelId}`)
+      .setTitle('Transfer VC Ownership')
+      .addComponents(
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder()
+            .setCustomId('target_user')
+            .setLabel('New Owner User ID or @mention')
+            .setStyle(TextInputStyle.Short)
+            .setMinLength(10)
+            .setMaxLength(32)
+            .setRequired(true)
+        )
+      );
+    await interaction.showModal(modal);
+    return true;
+  }
+
   if (action === 'delete') {
     activePrivateVcs.delete(channelId);
     ownerToVcId.delete(state.ownerId);
@@ -493,6 +573,80 @@ async function handlePrivateVcModal(interaction) {
       description: `Voice channel renamed to **${newName}**.`,
       ephemeral: true
     }));
+    return true;
+  }
+
+  if (action === 'status') {
+    const newStatus = (interaction.fields.getTextInputValue('vc_status') || '').trim().slice(0, 100);
+    state.status = newStatus;
+    try {
+      await interaction.client.rest.put(`/channels/${channelId}/voice-status`, {
+        body: { status: newStatus }
+      });
+    } catch (err) {
+      // Discord may restrict voice-status on some channels; panel still shows it
+    }
+    await interaction.reply(buildContainer({
+      description: newStatus ? `VC status set to **${newStatus}**.` : 'VC status cleared.',
+      ephemeral: true
+    }));
+    await channel.send(buildControlPanel(channelId, state)).catch(() => {});
+    return true;
+  }
+
+  if (action === 'transfer') {
+    const rawUser = interaction.fields.getTextInputValue('target_user');
+    const newOwnerId = extractUserId(rawUser);
+    if (!newOwnerId) {
+      await interaction.reply(buildContainer({
+        description: 'Please provide a valid user ID or mention.',
+        ephemeral: true
+      }));
+      return true;
+    }
+    if (newOwnerId === state.ownerId) {
+      await interaction.reply(buildContainer({
+        description: 'That user is already the owner of this voice channel.',
+        ephemeral: true
+      }));
+      return true;
+    }
+    const newOwnerMember = interaction.guild.members.cache.get(newOwnerId);
+    if (!newOwnerMember || newOwnerMember.user.bot) {
+      await interaction.reply(buildContainer({
+        description: 'Could not find that member in this server.',
+        ephemeral: true
+      }));
+      return true;
+    }
+
+    const oldOwnerId = state.ownerId;
+    ownerToVcId.delete(oldOwnerId);
+    state.ownerId = newOwnerId;
+    ownerToVcId.set(newOwnerId, channelId);
+
+    await channel.permissionOverwrites.edit(newOwnerId, {
+      ViewChannel: true,
+      Connect: true,
+      Speak: true,
+      ManageChannels: true,
+      MoveMembers: true,
+      MuteMembers: true,
+      DeafenMembers: true
+    }).catch(() => {});
+
+    await channel.permissionOverwrites.edit(oldOwnerId, {
+      ManageChannels: null,
+      MoveMembers: null,
+      MuteMembers: null,
+      DeafenMembers: null
+    }).catch(() => {});
+
+    await interaction.reply(buildContainer({
+      description: `Ownership transferred to <@${newOwnerId}>.`,
+      ephemeral: true
+    }));
+    await channel.send(buildControlPanel(channelId, state)).catch(() => {});
     return true;
   }
 
