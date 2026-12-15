@@ -19,10 +19,12 @@ const AIKO_CATEGORY_ID = '1579388928253894706';
 // Testing Mode: true = ONLY Master (1013822181379162142) can use <privatevc
 let PRIVATE_VC_TEST_MODE = true;
 
-// Map<channelId, { ownerId, guildId, locked, hidden }>
+// Map<channelId, { ownerId, guildId, mode: 'private'|'public', hidden: boolean }>
 const activePrivateVcs = new Map();
 // Map<ownerId, channelId>
 const ownerToVcId = new Map();
+// Map<`${channelId}_${userId}`, timestamp> to prevent join-request spam
+const joinRequestCooldowns = new Map();
 
 function buildContainer({ title, description, footer, components = [], ephemeral = false }) {
   const container = new ContainerBuilder();
@@ -71,7 +73,17 @@ function canUsePrivateVc(member) {
 }
 
 function buildControlPanel(channelId, state) {
+  const isPrivate = state.mode === 'private';
+
   const row1 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`pvc_public_${channelId}`)
+      .setLabel('Public')
+      .setStyle(!isPrivate ? ButtonStyle.Success : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`pvc_private_${channelId}`)
+      .setLabel('Private')
+      .setStyle(isPrivate ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`pvc_rename_${channelId}`)
       .setLabel('Rename')
@@ -79,18 +91,14 @@ function buildControlPanel(channelId, state) {
     new ButtonBuilder()
       .setCustomId(`pvc_limit_${channelId}`)
       .setLabel('Set Limit')
-      .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId(`pvc_lock_${channelId}`)
-      .setLabel(state.locked ? 'Unlock' : 'Lock')
-      .setStyle(state.locked ? ButtonStyle.Success : ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(`pvc_hide_${channelId}`)
-      .setLabel(state.hidden ? 'Unhide' : 'Hide')
-      .setStyle(state.hidden ? ButtonStyle.Success : ButtonStyle.Secondary)
+      .setStyle(ButtonStyle.Secondary)
   );
 
   const row2 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`pvc_hide_${channelId}`)
+      .setLabel(state.hidden ? 'Unhide' : 'Hide')
+      .setStyle(state.hidden ? ButtonStyle.Success : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`pvc_permit_${channelId}`)
       .setLabel('Permit User')
@@ -109,8 +117,9 @@ function buildControlPanel(channelId, state) {
     title: 'Private VC Controls',
     description:
       `Owner: <@${state.ownerId}>\n` +
-      `Status: ${state.locked ? 'Locked' : 'Unlocked'} | ${state.hidden ? 'Hidden' : 'Visible'}\n\n` +
-      `Use the buttons below to manage your private voice channel. It will delete automatically when empty.`,
+      `Mode: **${isPrivate ? 'Private' : 'Public'}** | Visibility: **${state.hidden ? 'Hidden' : 'Visible'}**\n\n` +
+      `When **Private**, only you and permitted users can join. Others can run \`<joinvc @you\` to send a join request right here.\n` +
+      `When **Public**, anyone can join freely. The VC deletes automatically when empty.`,
     footer: 'AniPedia Nitro Private VC',
     components: [row1, row2]
   });
@@ -130,7 +139,68 @@ async function handlePrivateVcCommand(message, sendContainer) {
   const parts = clean.split(/\s+/);
   const cmd = (parts[0] || '').toLowerCase();
 
-  if (cmd !== 'privatevc') return false;
+  if (cmd !== 'privatevc' && cmd !== 'joinvc') return false;
+
+  const guild = message.guild;
+
+  // <joinvc @owner — send join request to owner inside their Private VC chat
+  if (cmd === 'joinvc') {
+    const targetMember = message.mentions.members.first();
+    const targetOwnerId = targetMember ? targetMember.id : extractUserId(parts[1]);
+    if (!targetOwnerId) {
+      await sendContainer(message, 'Usage: `<joinvc @owner`.');
+      return true;
+    }
+
+    const vcId = ownerToVcId.get(targetOwnerId);
+    const state = vcId ? activePrivateVcs.get(vcId) : null;
+    const vcChannel = vcId ? guild.channels.cache.get(vcId) : null;
+
+    if (!state || !vcChannel) {
+      await sendContainer(message, `<@${targetOwnerId}> does not have an active private voice channel right now.`);
+      return true;
+    }
+
+    if (message.author.id === state.ownerId) {
+      await sendContainer(message, `You are already the owner of <#${vcId}>.`);
+      return true;
+    }
+
+    if (state.mode === 'public') {
+      await sendContainer(message, `<#${vcId}> is currently **Public**. You can join directly.`);
+      return true;
+    }
+
+    const cdKey = `${vcId}_${message.author.id}`;
+    const lastReq = joinRequestCooldowns.get(cdKey) || 0;
+    if (Date.now() - lastReq < 30 * 1000) {
+      await sendContainer(message, 'Please wait 30 seconds before sending another join request.');
+      return true;
+    }
+    joinRequestCooldowns.set(cdKey, Date.now());
+
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`pvc_req_allow_${vcId}_${message.author.id}`)
+        .setLabel('Allow')
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId(`pvc_req_deny_${vcId}_${message.author.id}`)
+        .setLabel('Deny')
+        .setStyle(ButtonStyle.Danger)
+    );
+
+    const reqPayload = buildContainer({
+      title: 'Join Request',
+      description: `<@${state.ownerId}> — <@${message.author.id}> wants to join your private voice channel.`,
+      footer: 'AniPedia Nitro Private VC',
+      components: [row]
+    });
+
+    await vcChannel.send(reqPayload).catch(() => {});
+    await sendContainer(message, `Your request to join <#${vcId}> has been sent to <@${state.ownerId}>.`);
+    return true;
+  }
 
   // Access check: testing mode (Master only) or Nitro Booster
   if (!canUsePrivateVc(message.member)) {
@@ -138,7 +208,6 @@ async function handlePrivateVcCommand(message, sendContainer) {
     return true;
   }
 
-  const guild = message.guild;
   const ownerId = message.author.id;
 
   // Check if owner already has an active private VC
@@ -166,7 +235,8 @@ async function handlePrivateVcCommand(message, sendContainer) {
       permissionOverwrites: [
         {
           id: guild.id,
-          allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect, PermissionFlagsBits.Speak]
+          allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Speak],
+          deny: [PermissionFlagsBits.Connect]
         },
         {
           id: ownerId,
@@ -187,7 +257,7 @@ async function handlePrivateVcCommand(message, sendContainer) {
     const state = {
       ownerId,
       guildId: guild.id,
-      locked: false,
+      mode: 'private',
       hidden: false
     };
     activePrivateVcs.set(newVc.id, state);
@@ -217,6 +287,59 @@ async function handlePrivateVcButton(interaction) {
 
   const parts = id.split('_');
   const action = parts[1];
+
+  // Join Request Allow / Deny buttons: pvc_req_allow_<channelId>_<requesterId>
+  if (action === 'req') {
+    const decision = parts[2]; // 'allow' | 'deny'
+    const channelId = parts[3];
+    const requesterId = parts[4];
+
+    const state = activePrivateVcs.get(channelId);
+    const channel = interaction.guild?.channels.cache.get(channelId);
+
+    if (!state || !channel) {
+      await interaction.reply(buildContainer({
+        description: 'This private voice channel is no longer active.',
+        ephemeral: true
+      }));
+      return true;
+    }
+
+    if (interaction.user.id !== state.ownerId && interaction.user.id !== MASTER_USER_ID) {
+      await interaction.reply(buildContainer({
+        description: 'Only the owner of this private voice channel can respond to join requests.',
+        ephemeral: true
+      }));
+      return true;
+    }
+
+    if (decision === 'allow') {
+      await channel.permissionOverwrites.edit(requesterId, {
+        ViewChannel: true,
+        Connect: true,
+        Speak: true
+      }).catch(() => {});
+
+      const reqMember = interaction.guild.members.cache.get(requesterId);
+      if (reqMember && reqMember.voice?.channel && reqMember.voice.channel.id !== channelId) {
+        await reqMember.voice.setChannel(channel).catch(() => {});
+      }
+
+      await interaction.update(buildContainer({
+        title: 'Join Request Approved',
+        description: `<@${state.ownerId}> allowed <@${requesterId}> to join.`,
+        footer: 'AniPedia Nitro Private VC'
+      }));
+    } else {
+      await interaction.update(buildContainer({
+        title: 'Join Request Denied',
+        description: `<@${state.ownerId}> denied <@${requesterId}>'s request to join.`,
+        footer: 'AniPedia Nitro Private VC'
+      }));
+    }
+    return true;
+  }
+
   const channelId = parts[2];
 
   const state = activePrivateVcs.get(channelId);
@@ -238,10 +361,19 @@ async function handlePrivateVcButton(interaction) {
     return true;
   }
 
-  if (action === 'lock') {
-    state.locked = !state.locked;
+  if (action === 'public') {
+    state.mode = 'public';
     await channel.permissionOverwrites.edit(interaction.guild.id, {
-      Connect: !state.locked
+      Connect: true
+    }).catch(() => {});
+    await interaction.update(buildControlPanel(channelId, state));
+    return true;
+  }
+
+  if (action === 'private') {
+    state.mode = 'private';
+    await channel.permissionOverwrites.edit(interaction.guild.id, {
+      Connect: false
     }).catch(() => {});
     await interaction.update(buildControlPanel(channelId, state));
     return true;
