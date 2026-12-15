@@ -10,6 +10,7 @@ const { initRelationshipFeature, handleRelationshipCommand, handleRelationshipBu
 const { initLevelingFeature, handleMessageXp, handleLevelCommand, handleRankCommand, handleXpLeaderboardCommand, handleLeaderboardButton } = require('./leveling-feature');
 const { initAikoCoinsFeature, handleMessageCoins, handleAikoCoinsCommand } = require('./aiko-coins-feature');
 const { maybeSpawnCoinDrop, handleShopAndGamesCommand, handleShopAndGamesButton } = require('./aiko-shop-games');
+const { handlePrivateVcCommand, handlePrivateVcButton, handlePrivateVcModal, handlePrivateVcVoiceStateUpdate } = require('./private-vc-feature');
 const { initBumpFeature, handleBumpMessage, handleBumpCheckCommand, BUMP_CHANNEL_ID } = require('./bump-feature');
 const { initBlacklistFeature, handleBlacklistedWords, handleBlacklistCommand } = require('./blacklist-feature');
 const fs = require('fs');
@@ -6556,6 +6557,10 @@ client.on('messageCreate', async (message) => {
       return;
     }
 
+    if (startsWithPrefix && await handlePrivateVcCommand(message, sendContainer)) {
+      return;
+    }
+
     const isAuraLeaderboardCmd = startsWithPrefix && (
       (cleanQuery.split(/\s+/)[0] || '').toLowerCase() === 'auraleaderboard' ||
       (cleanQuery.split(/\s+/)[0] || '').toLowerCase() === 'auralb' ||
@@ -8124,6 +8129,10 @@ client.on('interactionCreate', async (interaction) => {
       const handled = await handleShopAndGamesButton(interaction, db);
       if (handled) return;
     }
+    if (interaction.customId.startsWith('pvc_')) {
+      const handled = await handlePrivateVcButton(interaction);
+      if (handled) return;
+    }
     if (interaction.customId.startsWith('enforce_verify_run_')) {
       const authorId = interaction.customId.replace('enforce_verify_run_', '');
       if (interaction.user.id !== authorId && interaction.user.id !== MASTER_USER_ID && !isWhitelistedUser(interaction.user)) {
@@ -8339,6 +8348,11 @@ client.on('interactionCreate', async (interaction) => {
       await interaction.showModal(modal);
       return;
     }
+  }
+
+  if (interaction.isModalSubmit() && interaction.customId.startsWith('pvc_modal_')) {
+    const handled = await handlePrivateVcModal(interaction);
+    if (handled) return;
   }
 
   if (interaction.isModalSubmit() && interaction.customId.startsWith('welcome_modal_')) {
@@ -9281,6 +9295,10 @@ client.on('interactionCreate', async (interaction) => {
       await interaction.reply({ content: "Something went wrong while executing this command! 😰", ephemeral: true });
     }
   }
+});
+
+client.on('voiceStateUpdate', (oldState, newState) => {
+  handlePrivateVcVoiceStateUpdate(oldState, newState);
 });
 
 client.login(process.env.DISCORD_TOKEN);
