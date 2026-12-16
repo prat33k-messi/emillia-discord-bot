@@ -15,6 +15,7 @@ const {
 
 const MASTER_USER_ID = '1013822181379162142';
 const AIKO_CATEGORY_ID = '1579388928253894706';
+const NITRO_VC_HUB_ID = '1579390305147555851';
 
 // Testing Mode: true = ONLY Master (1013822181379162142) can use <privatevc
 let PRIVATE_VC_TEST_MODE = true;
@@ -254,58 +255,96 @@ async function handlePrivateVcCommand(message, sendContainer) {
     }
   }
 
-  const customName = parts.slice(1).join(' ').trim().slice(0, 60);
-  const vcName = customName || `${message.member.displayName}'s VC`;
+function clearOwnerLeaveTimer(state) {
+  if (state && state.ownerLeaveTimer) {
+    clearTimeout(state.ownerLeaveTimer);
+    state.ownerLeaveTimer = null;
+  }
+}
+
+async function createPrivateVcForMember(guild, member, customName = '') {
+  const ownerId = member.id;
+  const vcName = (customName || '').trim().slice(0, 60) || `${member.displayName}'s VC`;
   const parentCategory = guild.channels.cache.get(AIKO_CATEGORY_ID) || null;
 
+  const newVc = await guild.channels.create({
+    name: vcName,
+    type: ChannelType.GuildVoice,
+    parent: parentCategory ? parentCategory.id : undefined,
+    permissionOverwrites: [
+      {
+        id: guild.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.Speak,
+          PermissionFlagsBits.UseVAD,
+          PermissionFlagsBits.Stream,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.UseExternalEmojis
+        ],
+        deny: [PermissionFlagsBits.Connect]
+      },
+      {
+        id: ownerId,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.Connect,
+          PermissionFlagsBits.Speak,
+          PermissionFlagsBits.UseVAD,
+          PermissionFlagsBits.Stream,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.PrioritySpeaker,
+          PermissionFlagsBits.ManageChannels,
+          PermissionFlagsBits.MoveMembers,
+          PermissionFlagsBits.MuteMembers,
+          PermissionFlagsBits.DeafenMembers
+        ]
+      }
+    ],
+    reason: `Private Nitro VC created by ${member.user.tag}`
+  });
+
+  const state = {
+    ownerId,
+    guildId: guild.id,
+    mode: 'private',
+    hidden: false,
+    muteAll: false,
+    status: '',
+    ownerLeaveTimer: null
+  };
+  activePrivateVcs.set(newVc.id, state);
+  ownerToVcId.set(ownerId, newVc.id);
+
+  // Move creator into the new VC if connected to any voice channel
+  let moved = false;
+  if (member.voice?.channel) {
+    try {
+      await member.voice.setChannel(newVc);
+      moved = true;
+    } catch (err) {}
+  }
+
+  // Post control panel inside the VC's text chat
+  const panelPayload = buildControlPanel(newVc.id, state);
+  await newVc.send(panelPayload).catch(() => {});
+
+  return { newVc, state, moved };
+}
+
+  const customName = parts.slice(1).join(' ').trim().slice(0, 60);
+
   try {
-    const newVc = await guild.channels.create({
-      name: vcName,
-      type: ChannelType.GuildVoice,
-      parent: parentCategory ? parentCategory.id : undefined,
-      permissionOverwrites: [
-        {
-          id: guild.id,
-          allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Speak],
-          deny: [PermissionFlagsBits.Connect]
-        },
-        {
-          id: ownerId,
-          allow: [
-            PermissionFlagsBits.ViewChannel,
-            PermissionFlagsBits.Connect,
-            PermissionFlagsBits.Speak,
-            PermissionFlagsBits.ManageChannels,
-            PermissionFlagsBits.MoveMembers,
-            PermissionFlagsBits.MuteMembers,
-            PermissionFlagsBits.DeafenMembers
-          ]
-        }
-      ],
-      reason: `Private Nitro VC created by ${message.author.tag}`
-    });
-
-    const state = {
-      ownerId,
-      guildId: guild.id,
-      mode: 'private',
-      hidden: false,
-      muteAll: false,
-      status: ''
-    };
-    activePrivateVcs.set(newVc.id, state);
-    ownerToVcId.set(ownerId, newVc.id);
-
-    // Move creator into the new VC if already in a voice channel
-    if (message.member.voice?.channel) {
-      await message.member.voice.setChannel(newVc).catch(() => {});
-    }
-
-    // Post control panel inside the VC's text chat
-    const panelPayload = buildControlPanel(newVc.id, state);
-    await newVc.send(panelPayload).catch(() => {});
-
-    await sendContainer(message, `Your private voice channel has been created: <#${newVc.id}>. It will delete automatically when everyone leaves.`);
+    const { newVc, moved } = await createPrivateVcForMember(guild, message.member, customName);
+    const moveNote = moved
+      ? `You have been moved into <#${newVc.id}>.`
+      : `Join <#${newVc.id}> now *(tip: join any VC or <#${NITRO_VC_HUB_ID}> before running \`<privatevc\` to be moved automatically)*.`;
+    await sendContainer(
+      message,
+      `Your private voice channel has been created: <#${newVc.id}>.\n${moveNote}\nIt will delete 10 seconds after you leave (unless you transfer ownership).`
+    );
   } catch (err) {
     console.error('[PrivateVC] Failed to create VC:', err);
     await sendContainer(message, `Could not create private voice channel: ${err.message}`);
@@ -350,7 +389,11 @@ async function handlePrivateVcButton(interaction) {
       await channel.permissionOverwrites.edit(requesterId, {
         ViewChannel: true,
         Connect: true,
-        Speak: true
+        Speak: true,
+        UseVAD: true,
+        Stream: true,
+        SendMessages: true,
+        ReadMessageHistory: true
       }).catch(() => {});
 
       const reqMember = interaction.guild.members.cache.get(requesterId);
@@ -621,6 +664,7 @@ async function handlePrivateVcModal(interaction) {
     }
 
     const oldOwnerId = state.ownerId;
+    clearOwnerLeaveTimer(state);
     ownerToVcId.delete(oldOwnerId);
     state.ownerId = newOwnerId;
     ownerToVcId.set(newOwnerId, channelId);
@@ -629,6 +673,11 @@ async function handlePrivateVcModal(interaction) {
       ViewChannel: true,
       Connect: true,
       Speak: true,
+      UseVAD: true,
+      Stream: true,
+      SendMessages: true,
+      ReadMessageHistory: true,
+      PrioritySpeaker: true,
       ManageChannels: true,
       MoveMembers: true,
       MuteMembers: true,
@@ -683,7 +732,11 @@ async function handlePrivateVcModal(interaction) {
       await channel.permissionOverwrites.edit(targetId, {
         ViewChannel: true,
         Connect: true,
-        Speak: true
+        Speak: true,
+        UseVAD: true,
+        Stream: true,
+        SendMessages: true,
+        ReadMessageHistory: true
       }).catch(() => {});
       await interaction.reply(buildContainer({
         description: `<@${targetId}> has been permitted to join <#${channelId}>.`,
@@ -717,25 +770,101 @@ async function handlePrivateVcModal(interaction) {
 }
 
 async function handlePrivateVcVoiceStateUpdate(oldState, newState) {
+  const newChannel = newState?.channel;
   const oldChannel = oldState?.channel;
-  if (!oldChannel) return;
-  if (!activePrivateVcs.has(oldChannel.id)) return;
 
-  // Give Discord a brief moment to settle member cache
+  // 1. Auto-create & move when joining the Nitro VC Hub (1579390305147555851)
+  if (newChannel && newChannel.id === NITRO_VC_HUB_ID && newState.member && !newState.member.user.bot) {
+    const member = newState.member;
+    if (!canUsePrivateVc(member)) {
+      await member.voice.disconnect('Not a Nitro Booster').catch(() => {});
+      return;
+    }
+
+    const existingId = ownerToVcId.get(member.id);
+    const existingCh = existingId ? newState.guild.channels.cache.get(existingId) : null;
+    if (existingCh) {
+      await member.voice.setChannel(existingCh).catch(() => {});
+    } else {
+      ownerToVcId.delete(member.id);
+      if (existingId) activePrivateVcs.delete(existingId);
+      await createPrivateVcForMember(newState.guild, member).catch(err => {
+        console.error('[PrivateVC] Hub auto-create error:', err.message);
+      });
+    }
+    return;
+  }
+
+  // 2. If owner rejoins their Private VC, cancel the 10-second delete countdown
+  if (newChannel && activePrivateVcs.has(newChannel.id)) {
+    const state = activePrivateVcs.get(newChannel.id);
+    if (state && newState.id === state.ownerId && state.ownerLeaveTimer) {
+      clearOwnerLeaveTimer(state);
+      await newChannel.send(buildContainer({
+        description: `Owner <@${state.ownerId}> rejoined. Deletion countdown cancelled.`,
+        footer: 'AniPedia Nitro Private VC'
+      })).catch(() => {});
+    }
+  }
+
+  // 3. Handle leaving an active Private VC
+  if (!oldChannel || !activePrivateVcs.has(oldChannel.id)) return;
+  if (newChannel && newChannel.id === oldChannel.id) return;
+
+  const state = activePrivateVcs.get(oldChannel.id);
+  if (!state) return;
+
+  // If the main owner left, start 10-second countdown to delete VC (no matter how many users remain)
+  if (oldState.id === state.ownerId) {
+    clearOwnerLeaveTimer(state);
+    await oldChannel.send(buildContainer({
+      title: 'Owner Left VC',
+      description: `Owner <@${state.ownerId}> left the voice channel. This private VC will be deleted in **10 seconds** unless they rejoin or ownership is transferred.`,
+      footer: 'AniPedia Nitro Private VC'
+    })).catch(() => {});
+
+    state.ownerLeaveTimer = setTimeout(async () => {
+      try {
+        const currentState = activePrivateVcs.get(oldChannel.id);
+        if (!currentState) return;
+        const ch = oldState.guild?.channels.cache.get(oldChannel.id);
+        if (!ch) {
+          activePrivateVcs.delete(oldChannel.id);
+          ownerToVcId.delete(currentState.ownerId);
+          return;
+        }
+        // Check if current owner is back in the VC
+        if (ch.members.has(currentState.ownerId)) {
+          currentState.ownerLeaveTimer = null;
+          return;
+        }
+        activePrivateVcs.delete(oldChannel.id);
+        ownerToVcId.delete(currentState.ownerId);
+        await ch.delete('Private VC owner left for 10 seconds').catch(() => {});
+      } catch (err) {
+        console.error('[PrivateVC] Owner-leave delete error:', err.message);
+      }
+    }, 10 * 1000);
+    return;
+  }
+
+  // Fallback: if VC becomes completely empty (0 humans), delete cleanly
   setTimeout(async () => {
     try {
-      const state = activePrivateVcs.get(oldChannel.id);
-      if (!state) return;
+      const currentState = activePrivateVcs.get(oldChannel.id);
+      if (!currentState) return;
       const fetched = oldState.guild?.channels.cache.get(oldChannel.id);
       if (!fetched) {
+        clearOwnerLeaveTimer(currentState);
         activePrivateVcs.delete(oldChannel.id);
-        ownerToVcId.delete(state.ownerId);
+        ownerToVcId.delete(currentState.ownerId);
         return;
       }
       const humans = fetched.members.filter(m => !m.user.bot);
       if (humans.size === 0) {
+        clearOwnerLeaveTimer(currentState);
         activePrivateVcs.delete(oldChannel.id);
-        ownerToVcId.delete(state.ownerId);
+        ownerToVcId.delete(currentState.ownerId);
         await fetched.delete('Private VC auto-deleted when empty').catch(() => {});
       }
     } catch (err) {
