@@ -843,9 +843,10 @@ async function handlePrivateVcVoiceStateUpdate(oldState, newState) {
   // If the main owner left, start 10-second countdown to delete VC (no matter how many users remain)
   if (oldState.id === state.ownerId) {
     clearOwnerLeaveTimer(state);
+    const deleteAtUnix = Math.floor((Date.now() + 10000) / 1000);
     await oldChannel.send(buildContainer({
-      title: 'Owner Left VC',
-      description: `Owner <@${state.ownerId}> left the voice channel. This private VC will be deleted in **10 seconds** unless they rejoin or ownership is transferred.`,
+      title: 'Private VC Closing',
+      description: `Owner <@${state.ownerId}> left the voice channel. This VC will be deleted <t:${deleteAtUnix}:R> (**10 seconds**) unless they rejoin or transfer ownership.`,
       footer: 'AniPedia Nitro Private VC'
     })).catch(() => {});
 
