@@ -313,6 +313,7 @@ async function createPrivateVcForMember(guild, member, customName = '') {
     hidden: false,
     muteAll: false,
     status: '',
+    createdAt: Date.now(),
     ownerLeaveTimer: null
   };
   activePrivateVcs.set(newVc.id, state);
@@ -330,6 +331,31 @@ async function createPrivateVcForMember(guild, member, customName = '') {
   // Post control panel inside the VC's text chat
   const panelPayload = buildControlPanel(newVc.id, state);
   await newVc.send(panelPayload).catch(() => {});
+
+  // If creator wasn't in a VC yet, delete after 30s if they never join
+  if (!moved) {
+    state.ownerLeaveTimer = setTimeout(async () => {
+      try {
+        const s = activePrivateVcs.get(newVc.id);
+        if (!s) return;
+        const ch = guild.channels.cache.get(newVc.id);
+        if (!ch) {
+          activePrivateVcs.delete(newVc.id);
+          ownerToVcId.delete(s.ownerId);
+          return;
+        }
+        if (ch.members.has(s.ownerId)) {
+          s.ownerLeaveTimer = null;
+          return;
+        }
+        activePrivateVcs.delete(newVc.id);
+        ownerToVcId.delete(s.ownerId);
+        await ch.delete('Private VC owner did not join within 30 seconds').catch(() => {});
+      } catch (err) {
+        console.error('[PrivateVC] Unjoined timeout delete error:', err.message);
+      }
+    }, 30 * 1000);
+  }
 
   return { newVc, state, moved };
 }
