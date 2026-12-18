@@ -14,7 +14,7 @@ const {
 } = require('discord.js');
 
 const MASTER_USER_ID = '1013822181379162142';
-const AIKO_CATEGORY_ID = '1579388928253894706';
+const PRIVATE_VC_CATEGORY_ID = '1517882822126338049';
 const NITRO_VC_HUB_ID = '1579390305147555851';
 
 // Testing Mode: true = ONLY Master (1013822181379162142) can use <privatevc
@@ -131,10 +131,6 @@ function buildControlPanel(channelId, state) {
       .setLabel('Private')
       .setStyle(isPrivate ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
-      .setCustomId(`pvc_hide_${channelId}`)
-      .setLabel(state.hidden ? 'Show VC' : 'Ghost')
-      .setStyle(state.hidden ? ButtonStyle.Success : ButtonStyle.Secondary),
-    new ButtonBuilder()
       .setCustomId(`pvc_muteall_${channelId}`)
       .setLabel(state.muteAll ? 'Unmute All' : 'Mute All')
       .setStyle(state.muteAll ? ButtonStyle.Success : ButtonStyle.Secondary),
@@ -180,7 +176,7 @@ function buildControlPanel(channelId, state) {
     title: 'Private VC Controls',
     description:
       `Owner: <@${state.ownerId}>\n` +
-      `Mode: **${isPrivate ? 'Private' : 'Public'}** | Visibility: **${state.hidden ? 'Ghost (Hidden)' : 'Visible'}** | Chill: **${state.muteAll ? 'Muted All' : 'Open'}**${statusLine}\n\n` +
+      `Mode: **${isPrivate ? 'Private' : 'Public'}** | Chill: **${state.muteAll ? 'Muted All' : 'Open'}**${statusLine}\n\n` +
       `When **Private**, clicking this VC (or running \`<joinvc @you\`) sends an Allow/Deny join request here.\n` +
       `Type \`<buttonvc\` inside this VC chat anytime to bring this panel back to the bottom. Deletes 10s after owner leaves.`,
     footer: 'AniPedia Nitro Private VC',
@@ -310,12 +306,13 @@ function clearOwnerLeaveTimer(state) {
 async function createPrivateVcForMember(guild, member, customName = '', db = null) {
   const ownerId = member.id;
   const vcName = (customName || '').trim().slice(0, 60) || `${member.displayName}'s VC`;
-  const parentCategory = guild.channels.cache.get(AIKO_CATEGORY_ID) || null;
+  const parentCategory = guild.channels.cache.get(PRIVATE_VC_CATEGORY_ID) || null;
 
   const newVc = await guild.channels.create({
     name: vcName,
     type: ChannelType.GuildVoice,
     parent: parentCategory ? parentCategory.id : undefined,
+    position: 0,
     permissionOverwrites: [
       {
         id: guild.id,
@@ -662,29 +659,48 @@ async function handlePrivateVcButton(interaction, db = null) {
   return false;
 }
 
-async function handlePrivateVcModal(interaction) {
+async function resolveTargetUserId(guild, rawInput) {
+  if (!rawInput) return null;
+  const idMatch = rawInput.match(/\d{15,22}/);
+  if (idMatch) return idMatch[0];
+  const clean = rawInput.replace(/^@/, '').trim().toLowerCase();
+  if (!clean) return null;
+  const found = guild.members.cache.find(m =>
+    (m.user.username && m.user.username.toLowerCase() === clean) ||
+    (m.displayName && m.displayName.toLowerCase() === clean)
+  );
+  if (found) return found.id;
+  try {
+    const fetched = await guild.members.fetch({ query: clean, limit: 1 });
+    return fetched.first()?.id || null;
+  } catch (err) {
+    return null;
+  }
+}
+
+async function handlePrivateVcModal(interaction, db = null) {
   const id = interaction.customId || '';
   if (!id.startsWith('pvc_modal_')) return false;
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   const parts = id.split('_');
   const action = parts[2];
   const channelId = parts[3];
 
-  const state = activePrivateVcs.get(channelId);
+  const state = await getPrivateVcState(channelId, db);
   const channel = interaction.guild?.channels.cache.get(channelId);
 
   if (!state || !channel) {
-    await interaction.reply(buildContainer({
-      description: 'This private voice channel is no longer active.',
-      ephemeral: true
+    await interaction.editReply(buildContainer({
+      description: 'This private voice channel is no longer active.'
     }));
     return true;
   }
 
   if (interaction.user.id !== state.ownerId && interaction.user.id !== MASTER_USER_ID) {
-    await interaction.reply(buildContainer({
-      description: 'Only the owner of this private voice channel can manage this channel.',
-      ephemeral: true
+    await interaction.editReply(buildContainer({
+      description: 'Only the owner of this private voice channel can manage this channel.'
     }));
     return true;
   }
@@ -692,9 +708,8 @@ async function handlePrivateVcModal(interaction) {
   if (action === 'rename') {
     const newName = interaction.fields.getTextInputValue('vc_name').trim().slice(0, 60);
     await channel.setName(newName, `Renamed by ${interaction.user.tag}`).catch(() => {});
-    await interaction.reply(buildContainer({
-      description: `Voice channel renamed to **${newName}**.`,
-      ephemeral: true
+    await interaction.editReply(buildContainer({
+      description: `Voice channel renamed to **${newName}**.`
     }));
     return true;
   }
@@ -702,16 +717,14 @@ async function handlePrivateVcModal(interaction) {
   if (action === 'status') {
     const newStatus = (interaction.fields.getTextInputValue('vc_status') || '').trim().slice(0, 100);
     state.status = newStatus;
+    await savePrivateVcState(channelId, state, db);
     try {
       await interaction.client.rest.put(`/channels/${channelId}/voice-status`, {
         body: { status: newStatus }
       });
-    } catch (err) {
-      // Discord may restrict voice-status on some channels; panel still shows it
-    }
-    await interaction.reply(buildContainer({
-      description: newStatus ? `VC status set to **${newStatus}**.` : 'VC status cleared.',
-      ephemeral: true
+    } catch (err) {}
+    await interaction.editReply(buildContainer({
+      description: newStatus ? `VC status set to **${newStatus}**.` : 'VC status cleared.'
     }));
     await channel.send(buildControlPanel(channelId, state)).catch(() => {});
     return true;
@@ -719,26 +732,23 @@ async function handlePrivateVcModal(interaction) {
 
   if (action === 'transfer') {
     const rawUser = interaction.fields.getTextInputValue('target_user');
-    const newOwnerId = extractUserId(rawUser);
+    const newOwnerId = await resolveTargetUserId(interaction.guild, rawUser);
     if (!newOwnerId) {
-      await interaction.reply(buildContainer({
-        description: 'Please provide a valid user ID or mention.',
-        ephemeral: true
+      await interaction.editReply(buildContainer({
+        description: 'Could not find that user. Enter a valid @mention, username, or user ID.'
       }));
       return true;
     }
     if (newOwnerId === state.ownerId) {
-      await interaction.reply(buildContainer({
-        description: 'That user is already the owner of this voice channel.',
-        ephemeral: true
+      await interaction.editReply(buildContainer({
+        description: 'That user is already the owner of this voice channel.'
       }));
       return true;
     }
-    const newOwnerMember = interaction.guild.members.cache.get(newOwnerId);
+    const newOwnerMember = interaction.guild.members.cache.get(newOwnerId) || await interaction.guild.members.fetch(newOwnerId).catch(() => null);
     if (!newOwnerMember || newOwnerMember.user.bot) {
-      await interaction.reply(buildContainer({
-        description: 'Could not find that member in this server.',
-        ephemeral: true
+      await interaction.editReply(buildContainer({
+        description: 'Could not find that member in this server.'
       }));
       return true;
     }
@@ -747,7 +757,9 @@ async function handlePrivateVcModal(interaction) {
     clearOwnerLeaveTimer(state);
     ownerToVcId.delete(oldOwnerId);
     state.ownerId = newOwnerId;
+    if (!state.permittedIds.includes(newOwnerId)) state.permittedIds.push(newOwnerId);
     ownerToVcId.set(newOwnerId, channelId);
+    await savePrivateVcState(channelId, state, db);
 
     await channel.permissionOverwrites.edit(newOwnerId, {
       ViewChannel: true,
@@ -771,9 +783,8 @@ async function handlePrivateVcModal(interaction) {
       DeafenMembers: null
     }).catch(() => {});
 
-    await interaction.reply(buildContainer({
-      description: `Ownership transferred to <@${newOwnerId}>.`,
-      ephemeral: true
+    await interaction.editReply(buildContainer({
+      description: `Ownership transferred to <@${newOwnerId}>.`
     }));
     await channel.send(buildControlPanel(channelId, state)).catch(() => {});
     return true;
@@ -783,27 +794,24 @@ async function handlePrivateVcModal(interaction) {
     const raw = interaction.fields.getTextInputValue('vc_limit').trim();
     const limit = parseInt(raw, 10);
     if (isNaN(limit) || limit < 0 || limit > 99) {
-      await interaction.reply(buildContainer({
-        description: 'Please enter a valid number between 0 and 99.',
-        ephemeral: true
+      await interaction.editReply(buildContainer({
+        description: 'Please enter a valid number between 0 and 99.'
       }));
       return true;
     }
     await channel.setUserLimit(limit, `Limit set by ${interaction.user.tag}`).catch(() => {});
-    await interaction.reply(buildContainer({
-      description: limit === 0 ? 'User limit removed (unlimited).' : `User limit set to **${limit}**.`,
-      ephemeral: true
+    await interaction.editReply(buildContainer({
+      description: limit === 0 ? 'User limit removed (unlimited).' : `User limit set to **${limit}**.`
     }));
     return true;
   }
 
   if (action === 'permit' || action === 'block') {
     const rawUser = interaction.fields.getTextInputValue('target_user');
-    const targetId = extractUserId(rawUser);
+    const targetId = await resolveTargetUserId(interaction.guild, rawUser);
     if (!targetId) {
-      await interaction.reply(buildContainer({
-        description: 'Please provide a valid user ID or mention.',
-        ephemeral: true
+      await interaction.editReply(buildContainer({
+        description: 'Please provide a valid user ID, username, or @mention.'
       }));
       return true;
     }
@@ -811,6 +819,7 @@ async function handlePrivateVcModal(interaction) {
     if (action === 'permit') {
       if (!state.permittedIds.includes(targetId)) state.permittedIds.push(targetId);
       state.blockedIds = (state.blockedIds || []).filter(x => x !== targetId);
+      await savePrivateVcState(channelId, state, db);
       await channel.permissionOverwrites.edit(targetId, {
         ViewChannel: true,
         Connect: true,
@@ -820,20 +829,19 @@ async function handlePrivateVcModal(interaction) {
         SendMessages: true,
         ReadMessageHistory: true
       }).catch(() => {});
-      await interaction.reply(buildContainer({
-        description: `<@${targetId}> has been permitted to join <#${channelId}>.`,
-        ephemeral: true
+      await interaction.editReply(buildContainer({
+        description: `<@${targetId}> has been permitted to join <#${channelId}>.`
       }));
     } else {
       if (targetId === state.ownerId) {
-        await interaction.reply(buildContainer({
-          description: 'You cannot block yourself from your own voice channel.',
-          ephemeral: true
+        await interaction.editReply(buildContainer({
+          description: 'You cannot block yourself from your own voice channel.'
         }));
         return true;
       }
       state.permittedIds = (state.permittedIds || []).filter(x => x !== targetId);
       if (!state.blockedIds.includes(targetId)) state.blockedIds.push(targetId);
+      await savePrivateVcState(channelId, state, db);
       await channel.permissionOverwrites.edit(targetId, {
         Connect: false
       }).catch(() => {});
@@ -842,9 +850,8 @@ async function handlePrivateVcModal(interaction) {
       if (memberInVc) {
         await memberInVc.voice.disconnect('Removed by private VC owner').catch(() => {});
       }
-      await interaction.reply(buildContainer({
-        description: `<@${targetId}> has been kicked and blocked from <#${channelId}>.`,
-        ephemeral: true
+      await interaction.editReply(buildContainer({
+        description: `<@${targetId}> has been kicked and blocked from <#${channelId}>.`
       }));
     }
     return true;
@@ -998,7 +1005,82 @@ async function handlePrivateVcVoiceStateUpdate(oldState, newState, db = null) {
   }, 2000);
 }
 
+function scheduleOwnerLeaveDelete(channel, state, db) {
+  clearOwnerLeaveTimer(state);
+  const deleteAtUnix = Math.floor((Date.now() + 10000) / 1000);
+  channel.send(buildContainer({
+    title: 'Private VC Closing',
+    description: `Owner <@${state.ownerId}> left the voice channel. This VC will be deleted <t:${deleteAtUnix}:R> (**10 seconds**) unless they rejoin or transfer ownership.`,
+    footer: 'AniPedia Nitro Private VC'
+  })).catch(() => {});
+
+  state.ownerLeaveTimer = setTimeout(async () => {
+    try {
+      const currentState = activePrivateVcs.get(channel.id);
+      if (!currentState) return;
+      const ch = channel.guild?.channels.cache.get(channel.id);
+      if (!ch) {
+        activePrivateVcs.delete(channel.id);
+        ownerToVcId.delete(currentState.ownerId);
+        await deletePrivateVcState(channel.id, db);
+        return;
+      }
+      if (ch.members.has(currentState.ownerId)) {
+        currentState.ownerLeaveTimer = null;
+        return;
+      }
+      activePrivateVcs.delete(channel.id);
+      ownerToVcId.delete(currentState.ownerId);
+      await deletePrivateVcState(channel.id, db);
+      await ch.delete('Private VC owner left for 10 seconds').catch(() => {});
+    } catch (err) {
+      console.error('[PrivateVC] Owner-leave delete error:', err.message);
+    }
+  }, 10 * 1000);
+}
+
+let privateVcSweeper = null;
+async function initPrivateVcFeature(client, db) {
+  if (db) {
+    try {
+      const snap = await db.collection('aiko_private_vcs').get();
+      snap.forEach(doc => {
+        const data = doc.data();
+        const state = {
+          ...data,
+          permittedIds: Array.isArray(data.permittedIds) ? data.permittedIds : [data.ownerId],
+          blockedIds: Array.isArray(data.blockedIds) ? data.blockedIds : [],
+          ownerLeaveTimer: null
+        };
+        activePrivateVcs.set(doc.id, state);
+        ownerToVcId.set(state.ownerId, doc.id);
+      });
+    } catch (err) {}
+  }
+
+  if (privateVcSweeper) clearInterval(privateVcSweeper);
+  privateVcSweeper = setInterval(async () => {
+    try {
+      for (const [vcId, state] of activePrivateVcs.entries()) {
+        const guild = client.guilds.cache.get(state.guildId);
+        const ch = guild?.channels.cache.get(vcId);
+        if (!ch) {
+          clearOwnerLeaveTimer(state);
+          activePrivateVcs.delete(vcId);
+          ownerToVcId.delete(state.ownerId);
+          await deletePrivateVcState(vcId, db);
+          continue;
+        }
+        if (!ch.members.has(state.ownerId) && !state.ownerLeaveTimer && (Date.now() - (state.createdAt || 0) > 15000)) {
+          scheduleOwnerLeaveDelete(ch, state, db);
+        }
+      }
+    } catch (err) {}
+  }, 15 * 1000);
+}
+
 module.exports = {
+  initPrivateVcFeature,
   handlePrivateVcCommand,
   handlePrivateVcButton,
   handlePrivateVcModal,

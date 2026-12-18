@@ -10,7 +10,7 @@ const { initRelationshipFeature, handleRelationshipCommand, handleRelationshipBu
 const { initLevelingFeature, handleMessageXp, handleLevelCommand, handleRankCommand, handleXpLeaderboardCommand, handleLeaderboardButton } = require('./leveling-feature');
 const { initAikoCoinsFeature, handleMessageCoins, handleAikoCoinsCommand } = require('./aiko-coins-feature');
 const { maybeSpawnCoinDrop, handleShopAndGamesCommand, handleShopAndGamesButton } = require('./aiko-shop-games');
-const { handlePrivateVcCommand, handlePrivateVcButton, handlePrivateVcModal, handlePrivateVcVoiceStateUpdate } = require('./private-vc-feature');
+const { initPrivateVcFeature, handlePrivateVcCommand, handlePrivateVcButton, handlePrivateVcModal, handlePrivateVcVoiceStateUpdate } = require('./private-vc-feature');
 const { initBumpFeature, handleBumpMessage, handleBumpCheckCommand, BUMP_CHANNEL_ID } = require('./bump-feature');
 const { initBlacklistFeature, handleBlacklistedWords, handleBlacklistCommand } = require('./blacklist-feature');
 const fs = require('fs');
@@ -596,6 +596,7 @@ client.once('ready', async () => {
   console.log(`Logged in as ${client.user.tag}!`);
   initLevelingFeature(client, db, sendContainer, getAikoEmojis);
   initAikoCoinsFeature(client, db).catch(err => console.error('[AikoCoins] Init error:', err.message));
+  initPrivateVcFeature(client, db).catch(err => console.error('[PrivateVC] Init error:', err.message));
 
   if (db) {
     try {
@@ -8351,7 +8352,7 @@ client.on('interactionCreate', async (interaction) => {
   }
 
   if (interaction.isModalSubmit() && interaction.customId.startsWith('pvc_modal_')) {
-    const handled = await handlePrivateVcModal(interaction);
+    const handled = await handlePrivateVcModal(interaction, db);
     if (handled) return;
   }
 
