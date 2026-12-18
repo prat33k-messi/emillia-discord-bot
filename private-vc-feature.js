@@ -190,6 +190,115 @@ function extractUserId(raw) {
   return match ? match[0] : null;
 }
 
+function clearOwnerLeaveTimer(state) {
+  if (state && state.ownerLeaveTimer) {
+    clearTimeout(state.ownerLeaveTimer);
+    state.ownerLeaveTimer = null;
+  }
+}
+
+async function createPrivateVcForMember(guild, member, customName = '', db = null) {
+  const ownerId = member.id;
+  const vcName = (customName || '').trim().slice(0, 60) || `${member.displayName}'s VC`;
+  const parentCategory = guild.channels.cache.get(PRIVATE_VC_CATEGORY_ID) || null;
+
+  const newVc = await guild.channels.create({
+    name: vcName,
+    type: ChannelType.GuildVoice,
+    parent: parentCategory ? parentCategory.id : undefined,
+    position: 0,
+    permissionOverwrites: [
+      {
+        id: guild.id,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.Connect,
+          PermissionFlagsBits.Speak,
+          PermissionFlagsBits.UseVAD,
+          PermissionFlagsBits.Stream,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.UseExternalEmojis
+        ]
+      },
+      {
+        id: ownerId,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.Connect,
+          PermissionFlagsBits.Speak,
+          PermissionFlagsBits.UseVAD,
+          PermissionFlagsBits.Stream,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.PrioritySpeaker,
+          PermissionFlagsBits.ManageChannels,
+          PermissionFlagsBits.MoveMembers,
+          PermissionFlagsBits.MuteMembers,
+          PermissionFlagsBits.DeafenMembers
+        ]
+      }
+    ],
+    reason: `Private Nitro VC created by ${member.user.tag}`
+  });
+
+  const state = {
+    ownerId,
+    guildId: guild.id,
+    mode: 'private',
+    hidden: false,
+    muteAll: false,
+    status: '',
+    permittedIds: [ownerId],
+    blockedIds: [],
+    createdAt: Date.now(),
+    ownerLeaveTimer: null
+  };
+  activePrivateVcs.set(newVc.id, state);
+  ownerToVcId.set(ownerId, newVc.id);
+  await savePrivateVcState(newVc.id, state, db);
+
+  // Move creator into the new VC if connected to any voice channel
+  let moved = false;
+  if (member.voice?.channel) {
+    try {
+      await member.voice.setChannel(newVc);
+      moved = true;
+    } catch (err) {}
+  }
+
+  // Post control panel inside the VC's text chat
+  const panelPayload = buildControlPanel(newVc.id, state);
+  await newVc.send(panelPayload).catch(() => {});
+
+  // If creator wasn't in a VC yet, delete after 30s if they never join
+  if (!moved) {
+    state.ownerLeaveTimer = setTimeout(async () => {
+      try {
+        const s = activePrivateVcs.get(newVc.id);
+        if (!s) return;
+        const ch = guild.channels.cache.get(newVc.id);
+        if (!ch) {
+          activePrivateVcs.delete(newVc.id);
+          ownerToVcId.delete(s.ownerId);
+          return;
+        }
+        if (ch.members.has(s.ownerId)) {
+          s.ownerLeaveTimer = null;
+          return;
+        }
+        activePrivateVcs.delete(newVc.id);
+        ownerToVcId.delete(s.ownerId);
+        await ch.delete('Private VC owner did not join within 30 seconds').catch(() => {});
+      } catch (err) {
+        console.error('[PrivateVC] Unjoined timeout delete error:', err.message);
+      }
+    }, 30 * 1000);
+  }
+
+  return { newVc, state, moved };
+}
+
 async function handlePrivateVcCommand(message, sendContainer, db = null) {
   if (!message || !message.guild || message.author.bot) return false;
 
@@ -356,115 +465,6 @@ async function handlePrivateVcCommand(message, sendContainer, db = null) {
       activePrivateVcs.delete(existingId);
     }
   }
-
-function clearOwnerLeaveTimer(state) {
-  if (state && state.ownerLeaveTimer) {
-    clearTimeout(state.ownerLeaveTimer);
-    state.ownerLeaveTimer = null;
-  }
-}
-
-async function createPrivateVcForMember(guild, member, customName = '', db = null) {
-  const ownerId = member.id;
-  const vcName = (customName || '').trim().slice(0, 60) || `${member.displayName}'s VC`;
-  const parentCategory = guild.channels.cache.get(PRIVATE_VC_CATEGORY_ID) || null;
-
-  const newVc = await guild.channels.create({
-    name: vcName,
-    type: ChannelType.GuildVoice,
-    parent: parentCategory ? parentCategory.id : undefined,
-    position: 0,
-    permissionOverwrites: [
-      {
-        id: guild.id,
-        allow: [
-          PermissionFlagsBits.ViewChannel,
-          PermissionFlagsBits.Connect,
-          PermissionFlagsBits.Speak,
-          PermissionFlagsBits.UseVAD,
-          PermissionFlagsBits.Stream,
-          PermissionFlagsBits.SendMessages,
-          PermissionFlagsBits.ReadMessageHistory,
-          PermissionFlagsBits.UseExternalEmojis
-        ]
-      },
-      {
-        id: ownerId,
-        allow: [
-          PermissionFlagsBits.ViewChannel,
-          PermissionFlagsBits.Connect,
-          PermissionFlagsBits.Speak,
-          PermissionFlagsBits.UseVAD,
-          PermissionFlagsBits.Stream,
-          PermissionFlagsBits.SendMessages,
-          PermissionFlagsBits.ReadMessageHistory,
-          PermissionFlagsBits.PrioritySpeaker,
-          PermissionFlagsBits.ManageChannels,
-          PermissionFlagsBits.MoveMembers,
-          PermissionFlagsBits.MuteMembers,
-          PermissionFlagsBits.DeafenMembers
-        ]
-      }
-    ],
-    reason: `Private Nitro VC created by ${member.user.tag}`
-  });
-
-  const state = {
-    ownerId,
-    guildId: guild.id,
-    mode: 'private',
-    hidden: false,
-    muteAll: false,
-    status: '',
-    permittedIds: [ownerId],
-    blockedIds: [],
-    createdAt: Date.now(),
-    ownerLeaveTimer: null
-  };
-  activePrivateVcs.set(newVc.id, state);
-  ownerToVcId.set(ownerId, newVc.id);
-  await savePrivateVcState(newVc.id, state, db);
-
-  // Move creator into the new VC if connected to any voice channel
-  let moved = false;
-  if (member.voice?.channel) {
-    try {
-      await member.voice.setChannel(newVc);
-      moved = true;
-    } catch (err) {}
-  }
-
-  // Post control panel inside the VC's text chat
-  const panelPayload = buildControlPanel(newVc.id, state);
-  await newVc.send(panelPayload).catch(() => {});
-
-  // If creator wasn't in a VC yet, delete after 30s if they never join
-  if (!moved) {
-    state.ownerLeaveTimer = setTimeout(async () => {
-      try {
-        const s = activePrivateVcs.get(newVc.id);
-        if (!s) return;
-        const ch = guild.channels.cache.get(newVc.id);
-        if (!ch) {
-          activePrivateVcs.delete(newVc.id);
-          ownerToVcId.delete(s.ownerId);
-          return;
-        }
-        if (ch.members.has(s.ownerId)) {
-          s.ownerLeaveTimer = null;
-          return;
-        }
-        activePrivateVcs.delete(newVc.id);
-        ownerToVcId.delete(s.ownerId);
-        await ch.delete('Private VC owner did not join within 30 seconds').catch(() => {});
-      } catch (err) {
-        console.error('[PrivateVC] Unjoined timeout delete error:', err.message);
-      }
-    }, 30 * 1000);
-  }
-
-  return { newVc, state, moved };
-}
 
   const customName = parts.slice(1).join(' ').trim().slice(0, 60);
 

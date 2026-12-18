@@ -14,7 +14,8 @@ const {
   MessageFlags
 } = require('discord.js');
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
-const GIFEncoder = require('gif-encoder-2');
+let GIFEncoder = null;
+try { GIFEncoder = require('gif-encoder-2'); } catch (e) {}
 const { getUserLevelData } = require('./leveling-feature');
 const { loadUserFixedStats, fixedAuraCache, fixedIqCache } = require('./fixed-stats-feature');
 
@@ -521,6 +522,9 @@ async function generateLfCard(member, profile, guild, db) {
   ctx.fillText('AniPedia Lifestyle Card', width - 52, bestieY + 12);
 
   // Render live 3D falling snow GIF (matching user's HTML 3D snow sprites & physics)
+  if (!GIFEncoder) {
+    return { buffer: canvas.toBuffer('image/png'), ext: 'png' };
+  }
   try {
     const outW = 800;
     const outH = 450;
