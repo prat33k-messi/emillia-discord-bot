@@ -6550,15 +6550,15 @@ client.on('messageCreate', async (message) => {
       return;
     }
 
+    if (startsWithPrefix && await handlePrivateVcCommand(message, sendContainer, db)) {
+      return;
+    }
+
     if (startsWithPrefix && await handleAikoCoinsCommand(message, client, db, sendContainer)) {
       return;
     }
 
     if (startsWithPrefix && await handleShopAndGamesCommand(message, client, db, sendContainer)) {
-      return;
-    }
-
-    if (startsWithPrefix && await handlePrivateVcCommand(message, sendContainer, db)) {
       return;
     }
 

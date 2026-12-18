@@ -198,13 +198,74 @@ async function handlePrivateVcCommand(message, sendContainer, db = null) {
   const parts = clean.split(/\s+/);
   const cmd = (parts[0] || '').toLowerCase();
 
-  if (cmd !== 'privatevc' && cmd !== 'joinvc' && cmd !== 'buttonvc') return false;
+  if (cmd !== 'privatevc' && cmd !== 'joinvc' && cmd !== 'buttonvc' && cmd !== 'transfer') return false;
 
   const guild = message.guild;
 
+  // <transfer @user — ONLY works inside an active private VC's own text chat
+  if (cmd === 'transfer') {
+    const state = await getPrivateVcState(message.channel.id, db);
+    if (!state) return false; // Let coin transfer handle it outside private VCs
+
+    if (message.author.id !== state.ownerId && message.author.id !== MASTER_USER_ID) {
+      await sendContainer(message, 'Only the owner of this private voice channel can transfer ownership.');
+      return true;
+    }
+
+    const targetMember = message.mentions.members.first();
+    const targetId = targetMember ? targetMember.id : await resolveTargetUserId(guild, parts[1]);
+    if (!targetId) {
+      await sendContainer(message, 'Usage: `<transfer @user`');
+      return true;
+    }
+    if (targetId === state.ownerId) {
+      await sendContainer(message, 'That user is already the owner of this voice channel.');
+      return true;
+    }
+    const newOwnerMember = guild.members.cache.get(targetId) || await guild.members.fetch(targetId).catch(() => null);
+    if (!newOwnerMember || newOwnerMember.user.bot) {
+      await sendContainer(message, 'Could not find that member in this server.');
+      return true;
+    }
+
+    const oldOwnerId = state.ownerId;
+    clearOwnerLeaveTimer(state);
+    ownerToVcId.delete(oldOwnerId);
+    state.ownerId = targetId;
+    if (!state.permittedIds.includes(targetId)) state.permittedIds.push(targetId);
+    ownerToVcId.set(targetId, message.channel.id);
+    await savePrivateVcState(message.channel.id, state, db);
+
+    await message.channel.permissionOverwrites.edit(targetId, {
+      ViewChannel: true,
+      Connect: true,
+      Speak: true,
+      UseVAD: true,
+      Stream: true,
+      SendMessages: true,
+      ReadMessageHistory: true,
+      PrioritySpeaker: true,
+      ManageChannels: true,
+      MoveMembers: true,
+      MuteMembers: true,
+      DeafenMembers: true
+    }).catch(() => {});
+
+    await message.channel.permissionOverwrites.edit(oldOwnerId, {
+      ManageChannels: null,
+      MoveMembers: null,
+      MuteMembers: null,
+      DeafenMembers: null
+    }).catch(() => {});
+
+    await sendContainer(message, `Ownership transferred to <@${targetId}>.`);
+    await message.channel.send(buildControlPanel(message.channel.id, state)).catch(() => {});
+    return true;
+  }
+
   // <buttonvc — ONLY works inside an active private VC's own text chat
   if (cmd === 'buttonvc') {
-    const state = activePrivateVcs.get(message.channel.id);
+    const state = await getPrivateVcState(message.channel.id, db);
     if (!state) return true; // Silently ignore outside private VCs
 
     if (message.author.id !== state.ownerId && message.author.id !== MASTER_USER_ID) {
@@ -570,21 +631,9 @@ async function handlePrivateVcButton(interaction, db = null) {
   }
 
   if (action === 'transfer') {
-    const modal = new ModalBuilder()
-      .setCustomId(`pvc_modal_transfer_${channelId}`)
-      .setTitle('Transfer VC Ownership')
-      .addComponents(
-        new ActionRowBuilder().addComponents(
-          new TextInputBuilder()
-            .setCustomId('target_user')
-            .setLabel('New Owner User ID or @mention')
-            .setStyle(TextInputStyle.Short)
-            .setMinLength(10)
-            .setMaxLength(32)
-            .setRequired(true)
-        )
-      );
-    await interaction.showModal(modal);
+    await interaction.reply(buildContainer({
+      description: 'Use `<transfer @user` in this VC chat to transfer ownership.'
+    }));
     return true;
   }
 
@@ -956,7 +1005,7 @@ async function handlePrivateVcVoiceStateUpdate(oldState, newState, db = null) {
       try {
         const currentState = activePrivateVcs.get(oldChannel.id);
         if (!currentState) return;
-        const ch = oldState.guild?.channels.cache.get(oldChannel.id);
+        const ch = oldState.guild?.channels.cache.get(oldChannel.id) || await oldState.guild?.channels.fetch(oldChannel.id).catch(() => null);
         if (!ch) {
           activePrivateVcs.delete(oldChannel.id);
           ownerToVcId.delete(currentState.ownerId);
@@ -970,7 +1019,9 @@ async function handlePrivateVcVoiceStateUpdate(oldState, newState, db = null) {
         activePrivateVcs.delete(oldChannel.id);
         ownerToVcId.delete(currentState.ownerId);
         await deletePrivateVcState(oldChannel.id, db);
-        await ch.delete('Private VC owner left for 10 seconds').catch(() => {});
+        await ch.delete('Private VC owner left for 10 seconds').catch(err => {
+          console.error('[PrivateVC] Failed to delete VC:', err.message);
+        });
       } catch (err) {
         console.error('[PrivateVC] Owner-leave delete error:', err.message);
       }
@@ -1012,13 +1063,13 @@ function scheduleOwnerLeaveDelete(channel, state, db) {
     title: 'Private VC Closing',
     description: `Owner <@${state.ownerId}> left the voice channel. This VC will be deleted <t:${deleteAtUnix}:R> (**10 seconds**) unless they rejoin or transfer ownership.`,
     footer: 'AniPedia Nitro Private VC'
-  })).catch(() => {});
+  })).catch(err => console.error('[PrivateVC] Closing msg send error:', err.message));
 
   state.ownerLeaveTimer = setTimeout(async () => {
     try {
       const currentState = activePrivateVcs.get(channel.id);
       if (!currentState) return;
-      const ch = channel.guild?.channels.cache.get(channel.id);
+      const ch = channel.guild?.channels.cache.get(channel.id) || await channel.guild?.channels.fetch(channel.id).catch(() => null);
       if (!ch) {
         activePrivateVcs.delete(channel.id);
         ownerToVcId.delete(currentState.ownerId);
@@ -1032,7 +1083,9 @@ function scheduleOwnerLeaveDelete(channel, state, db) {
       activePrivateVcs.delete(channel.id);
       ownerToVcId.delete(currentState.ownerId);
       await deletePrivateVcState(channel.id, db);
-      await ch.delete('Private VC owner left for 10 seconds').catch(() => {});
+      await ch.delete('Private VC owner left for 10 seconds').catch(err => {
+        console.error('[PrivateVC] Sweeper failed to delete VC:', err.message);
+      });
     } catch (err) {
       console.error('[PrivateVC] Owner-leave delete error:', err.message);
     }
@@ -1055,7 +1108,10 @@ async function initPrivateVcFeature(client, db) {
         activePrivateVcs.set(doc.id, state);
         ownerToVcId.set(state.ownerId, doc.id);
       });
-    } catch (err) {}
+      console.log(`[PrivateVC] Loaded ${activePrivateVcs.size} active private VC(s) from Firestore.`);
+    } catch (err) {
+      console.error('[PrivateVC] Firestore load error:', err.message);
+    }
   }
 
   if (privateVcSweeper) clearInterval(privateVcSweeper);
@@ -1071,12 +1127,14 @@ async function initPrivateVcFeature(client, db) {
           await deletePrivateVcState(vcId, db);
           continue;
         }
-        if (!ch.members.has(state.ownerId) && !state.ownerLeaveTimer && (Date.now() - (state.createdAt || 0) > 15000)) {
+        if (!ch.members.has(state.ownerId) && !state.ownerLeaveTimer && (Date.now() - (state.createdAt || 0) > 10000)) {
           scheduleOwnerLeaveDelete(ch, state, db);
         }
       }
-    } catch (err) {}
-  }, 15 * 1000);
+    } catch (err) {
+      console.error('[PrivateVC] Sweeper error:', err.message);
+    }
+  }, 10 * 1000);
 }
 
 module.exports = {
