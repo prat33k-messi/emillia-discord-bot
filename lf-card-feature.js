@@ -14,6 +14,7 @@ const {
   MessageFlags
 } = require('discord.js');
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
+const GIFEncoder = require('gif-encoder-2');
 const { getUserLevelData } = require('./leveling-feature');
 const { loadUserFixedStats, fixedAuraCache, fixedIqCache } = require('./fixed-stats-feature');
 
@@ -203,6 +204,49 @@ function drawSnowflake(ctx, x, y, r, color, alpha) {
     ctx.stroke();
   }
   ctx.restore();
+}
+
+function createSnowSprites(isFemale) {
+  const s = 64;
+  const orb = createCanvas(s, s);
+  const og = orb.getContext('2d');
+  const r = og.createRadialGradient(32, 32, 0, 32, 32, 32);
+  if (isFemale) {
+    r.addColorStop(0, 'rgba(255, 244, 251, 1)');
+    r.addColorStop(0.35, 'rgba(255, 205, 235, 0.75)');
+    r.addColorStop(1, 'rgba(255, 150, 210, 0)');
+  } else {
+    r.addColorStop(0, 'rgba(255, 244, 246, 1)');
+    r.addColorStop(0.35, 'rgba(255, 190, 200, 0.75)');
+    r.addColorStop(1, 'rgba(255, 80, 110, 0)');
+  }
+  og.fillStyle = r;
+  og.fillRect(0, 0, s, s);
+
+  const flake = createCanvas(s, s);
+  const fg = flake.getContext('2d');
+  fg.translate(32, 32);
+  fg.strokeStyle = isFemale ? '#ffe0f2' : '#ffe4e8';
+  fg.lineWidth = 2.2;
+  fg.lineCap = 'round';
+  fg.shadowColor = isFemale ? '#ff6fbf' : '#ff2a4b';
+  fg.shadowBlur = 8;
+  for (let a = 0; a < 3; a++) {
+    fg.save();
+    fg.rotate((a * Math.PI) / 3);
+    fg.beginPath();
+    fg.moveTo(-24, 0);
+    fg.lineTo(24, 0);
+    for (const d of [1, -1]) {
+      fg.moveTo(d * 13, 0);
+      fg.lineTo(d * 19, -6);
+      fg.moveTo(d * 13, 0);
+      fg.lineTo(d * 19, 6);
+    }
+    fg.stroke();
+    fg.restore();
+  }
+  return { orb, flake };
 }
 
 async function generateLfCard(member, profile, guild, db) {
@@ -476,7 +520,81 @@ async function generateLfCard(member, profile, guild, db) {
   ctx.font = `15px ${CARD_FONT}`;
   ctx.fillText('AniPedia Lifestyle Card', width - 52, bestieY + 12);
 
-  return canvas.toBuffer('image/png');
+  // Render live 3D falling snow GIF (matching user's HTML 3D snow sprites & physics)
+  try {
+    const outW = 800;
+    const outH = 450;
+    const encoder = new GIFEncoder(outW, outH, 'neuquant', false);
+    encoder.setDelay(75);
+    encoder.setRepeat(0);
+    encoder.setQuality(12);
+    encoder.start();
+
+    const { orb, flake } = createSnowSprites(isFemale);
+    const frameCanvas = createCanvas(outW, outH);
+    const fctx = frameCanvas.getContext('2d');
+
+    const numFrames = 24;
+    const numParticles = 140;
+    const particles = [];
+    for (let i = 0; i < numParticles; i++) {
+      const z = 0.08 + ((i * 73) % 92) / 100;
+      particles.push({
+        x: (((i * 193 + 17) % 200) / 100) - 1,
+        y: (((i * 131 + 43) % 200) / 100) - 1,
+        z,
+        ph: (i * 0.7) % (Math.PI * 2),
+        sw: 0.3 + ((i * 29) % 50) / 100,
+        rot: (i * 0.5) % (Math.PI * 2),
+        rv: ((i % 2 === 0 ? 1 : -1) * (0.4 + ((i * 17) % 60) / 100)),
+        fl: i % 7 === 0
+      });
+    }
+    particles.sort((a, b) => a.z - b.z);
+
+    const dt = 0.08;
+    for (let f = 0; f < numFrames; f++) {
+      fctx.clearRect(0, 0, outW, outH);
+      fctx.drawImage(canvas, 0, 0, outW, outH);
+
+      const wind = Math.sin((f / numFrames) * Math.PI * 2) * 0.04;
+      for (const p of particles) {
+        const sp = 0.08 + p.z * 0.28;
+        p.y += sp * dt * 2.2;
+        p.ph += dt * p.sw * 2;
+        p.rot += p.rv * dt * 2;
+        p.x += (Math.sin(p.ph) * 0.03 + wind) * dt * 2;
+        if (p.y > 1.1) p.y -= 2.2;
+        if (p.x > 1.15) p.x -= 2.3;
+        if (p.x < -1.15) p.x += 2.3;
+
+        const px = p.x * 0.5 * outW + outW / 2;
+        const py = p.y * 0.5 * outH + outH / 2;
+        const size = (1.5 + p.z * p.z * 16) * (outW / 1920) * (p.fl ? 2.2 : 1);
+        let alpha = 0.25 + p.z * 0.75;
+        if (p.z > 0.85) alpha *= 0.8;
+
+        fctx.globalAlpha = alpha;
+        if (p.fl) {
+          fctx.save();
+          fctx.translate(px, py);
+          fctx.rotate(p.rot);
+          fctx.drawImage(flake, -size, -size, size * 2, size * 2);
+          fctx.restore();
+        } else {
+          fctx.drawImage(orb, px - size, py - size, size * 2, size * 2);
+        }
+      }
+      fctx.globalAlpha = 1;
+      encoder.addFrame(fctx);
+    }
+
+    encoder.finish();
+    return { buffer: encoder.out.getData(), ext: 'gif' };
+  } catch (err) {
+    console.error('[LF] GIF encode fallback to PNG:', err.message);
+    return { buffer: canvas.toBuffer('image/png'), ext: 'png' };
+  }
 }
 
 async function handleLfCommand(message, client, db, sendContainer) {
@@ -641,8 +759,8 @@ async function handleLfCommand(message, client, db, sendContainer) {
     }
 
     if (message.channel.sendTyping) message.channel.sendTyping().catch(() => {});
-    const cardBuf = await generateLfCard(targetMember, targetProfile, message.guild, db);
-    const attachment = new AttachmentBuilder(cardBuf, { name: `lf_${targetMember.id}.png` });
+    const { buffer, ext } = await generateLfCard(targetMember, targetProfile, message.guild, db);
+    const attachment = new AttachmentBuilder(buffer, { name: `lf_${targetMember.id}.${ext}` });
     await message.reply({ files: [attachment] });
     return true;
   }
