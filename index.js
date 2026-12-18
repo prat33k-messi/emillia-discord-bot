@@ -11,6 +11,7 @@ const { initLevelingFeature, handleMessageXp, handleLevelCommand, handleRankComm
 const { initAikoCoinsFeature, handleMessageCoins, handleAikoCoinsCommand } = require('./aiko-coins-feature');
 const { maybeSpawnCoinDrop, handleShopAndGamesCommand, handleShopAndGamesButton } = require('./aiko-shop-games');
 const { initPrivateVcFeature, handlePrivateVcCommand, handlePrivateVcButton, handlePrivateVcModal, handlePrivateVcVoiceStateUpdate } = require('./private-vc-feature');
+const { handleLfCommand, handleLfButton } = require('./lf-card-feature');
 const { initBumpFeature, handleBumpMessage, handleBumpCheckCommand, BUMP_CHANNEL_ID } = require('./bump-feature');
 const { initBlacklistFeature, handleBlacklistedWords, handleBlacklistCommand } = require('./blacklist-feature');
 const fs = require('fs');
@@ -6554,6 +6555,10 @@ client.on('messageCreate', async (message) => {
       return;
     }
 
+    if (startsWithPrefix && await handleLfCommand(message, client, db, sendContainer)) {
+      return;
+    }
+
     if (startsWithPrefix && await handleAikoCoinsCommand(message, client, db, sendContainer)) {
       return;
     }
@@ -8132,6 +8137,10 @@ client.on('interactionCreate', async (interaction) => {
     }
     if (interaction.customId.startsWith('pvc_')) {
       const handled = await handlePrivateVcButton(interaction, db);
+      if (handled) return;
+    }
+    if (interaction.customId.startsWith('lf_confirm_') || interaction.customId.startsWith('lf_cancel_')) {
+      const handled = await handleLfButton(interaction, db);
       if (handled) return;
     }
     if (interaction.customId.startsWith('enforce_verify_run_')) {
