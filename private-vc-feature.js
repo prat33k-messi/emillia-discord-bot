@@ -20,12 +20,57 @@ const NITRO_VC_HUB_ID = '1579390305147555851';
 // Testing Mode: true = ONLY Master (1013822181379162142) can use <privatevc
 let PRIVATE_VC_TEST_MODE = true;
 
-// Map<channelId, { ownerId, guildId, mode: 'private'|'public', hidden: boolean }>
+// Map<channelId, { ownerId, guildId, mode: 'private'|'public', hidden: boolean, muteAll: boolean, status: string, permittedIds: string[], blockedIds: string[], ownerLeaveTimer: any }>
 const activePrivateVcs = new Map();
 // Map<ownerId, channelId>
 const ownerToVcId = new Map();
 // Map<`${channelId}_${userId}`, timestamp> to prevent join-request spam
 const joinRequestCooldowns = new Map();
+
+async function savePrivateVcState(channelId, state, db) {
+  if (!db || !state) return;
+  try {
+    await db.collection('aiko_private_vcs').doc(channelId).set({
+      ownerId: state.ownerId,
+      guildId: state.guildId,
+      mode: state.mode,
+      hidden: Boolean(state.hidden),
+      muteAll: Boolean(state.muteAll),
+      status: state.status || '',
+      permittedIds: Array.isArray(state.permittedIds) ? state.permittedIds : [state.ownerId],
+      blockedIds: Array.isArray(state.blockedIds) ? state.blockedIds : [],
+      createdAt: state.createdAt || Date.now()
+    }, { merge: true });
+  } catch (err) {}
+}
+
+async function deletePrivateVcState(channelId, db) {
+  if (!db) return;
+  try {
+    await db.collection('aiko_private_vcs').doc(channelId).delete();
+  } catch (err) {}
+}
+
+async function getPrivateVcState(channelId, db) {
+  if (activePrivateVcs.has(channelId)) return activePrivateVcs.get(channelId);
+  if (!db) return null;
+  try {
+    const doc = await db.collection('aiko_private_vcs').doc(channelId).get();
+    if (doc.exists) {
+      const data = doc.data();
+      const state = {
+        ...data,
+        permittedIds: Array.isArray(data.permittedIds) ? data.permittedIds : [data.ownerId],
+        blockedIds: Array.isArray(data.blockedIds) ? data.blockedIds : [],
+        ownerLeaveTimer: null
+      };
+      activePrivateVcs.set(channelId, state);
+      ownerToVcId.set(state.ownerId, channelId);
+      return state;
+    }
+  } catch (err) {}
+  return null;
+}
 
 function buildContainer({ title, description, footer, components = [], ephemeral = false }) {
   const container = new ContainerBuilder();
@@ -136,8 +181,8 @@ function buildControlPanel(channelId, state) {
     description:
       `Owner: <@${state.ownerId}>\n` +
       `Mode: **${isPrivate ? 'Private' : 'Public'}** | Visibility: **${state.hidden ? 'Ghost (Hidden)' : 'Visible'}** | Chill: **${state.muteAll ? 'Muted All' : 'Open'}**${statusLine}\n\n` +
-      `When **Private**, others can run \`<joinvc @you\` to send a join request here.\n` +
-      `Type \`<buttonvc\` inside this VC chat anytime to bring this panel back to the bottom. The VC deletes automatically when empty.`,
+      `When **Private**, clicking this VC (or running \`<joinvc @you\`) sends an Allow/Deny join request here.\n` +
+      `Type \`<buttonvc\` inside this VC chat anytime to bring this panel back to the bottom. Deletes 10s after owner leaves.`,
     footer: 'AniPedia Nitro Private VC',
     components: [row1, row2, row3]
   });
@@ -149,7 +194,7 @@ function extractUserId(raw) {
   return match ? match[0] : null;
 }
 
-async function handlePrivateVcCommand(message, sendContainer) {
+async function handlePrivateVcCommand(message, sendContainer, db = null) {
   if (!message || !message.guild || message.author.bot) return false;
 
   const trimmed = (message.content || '').trim();
@@ -262,7 +307,7 @@ function clearOwnerLeaveTimer(state) {
   }
 }
 
-async function createPrivateVcForMember(guild, member, customName = '') {
+async function createPrivateVcForMember(guild, member, customName = '', db = null) {
   const ownerId = member.id;
   const vcName = (customName || '').trim().slice(0, 60) || `${member.displayName}'s VC`;
   const parentCategory = guild.channels.cache.get(AIKO_CATEGORY_ID) || null;
@@ -276,14 +321,14 @@ async function createPrivateVcForMember(guild, member, customName = '') {
         id: guild.id,
         allow: [
           PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.Connect,
           PermissionFlagsBits.Speak,
           PermissionFlagsBits.UseVAD,
           PermissionFlagsBits.Stream,
           PermissionFlagsBits.SendMessages,
           PermissionFlagsBits.ReadMessageHistory,
           PermissionFlagsBits.UseExternalEmojis
-        ],
-        deny: [PermissionFlagsBits.Connect]
+        ]
       },
       {
         id: ownerId,
@@ -313,11 +358,14 @@ async function createPrivateVcForMember(guild, member, customName = '') {
     hidden: false,
     muteAll: false,
     status: '',
+    permittedIds: [ownerId],
+    blockedIds: [],
     createdAt: Date.now(),
     ownerLeaveTimer: null
   };
   activePrivateVcs.set(newVc.id, state);
   ownerToVcId.set(ownerId, newVc.id);
+  await savePrivateVcState(newVc.id, state, db);
 
   // Move creator into the new VC if connected to any voice channel
   let moved = false;
@@ -363,7 +411,7 @@ async function createPrivateVcForMember(guild, member, customName = '') {
   const customName = parts.slice(1).join(' ').trim().slice(0, 60);
 
   try {
-    const { newVc, moved } = await createPrivateVcForMember(guild, message.member, customName);
+    const { newVc, moved } = await createPrivateVcForMember(guild, message.member, customName, db);
     const moveNote = moved
       ? `You have been moved into <#${newVc.id}>.`
       : `Join <#${newVc.id}> now *(tip: join any VC or <#${NITRO_VC_HUB_ID}> before running \`<privatevc\` to be moved automatically)*.`;
@@ -379,7 +427,7 @@ async function createPrivateVcForMember(guild, member, customName = '') {
   return true;
 }
 
-async function handlePrivateVcButton(interaction) {
+async function handlePrivateVcButton(interaction, db = null) {
   const id = interaction.customId || '';
   if (!id.startsWith('pvc_')) return false;
 
@@ -392,7 +440,7 @@ async function handlePrivateVcButton(interaction) {
     const channelId = parts[3];
     const requesterId = parts[4];
 
-    const state = activePrivateVcs.get(channelId);
+    const state = await getPrivateVcState(channelId, db);
     const channel = interaction.guild?.channels.cache.get(channelId);
 
     if (!state || !channel) {
@@ -412,6 +460,10 @@ async function handlePrivateVcButton(interaction) {
     }
 
     if (decision === 'allow') {
+      if (!state.permittedIds.includes(requesterId)) state.permittedIds.push(requesterId);
+      state.blockedIds = (state.blockedIds || []).filter(x => x !== requesterId);
+      await savePrivateVcState(channelId, state, db);
+
       await channel.permissionOverwrites.edit(requesterId, {
         ViewChannel: true,
         Connect: true,
@@ -444,7 +496,7 @@ async function handlePrivateVcButton(interaction) {
 
   const channelId = parts[2];
 
-  const state = activePrivateVcs.get(channelId);
+  const state = await getPrivateVcState(channelId, db);
   const channel = interaction.guild?.channels.cache.get(channelId);
 
   if (!state || !channel) {
@@ -465,6 +517,7 @@ async function handlePrivateVcButton(interaction) {
 
   if (action === 'public') {
     state.mode = 'public';
+    await savePrivateVcState(channelId, state, db);
     await channel.permissionOverwrites.edit(interaction.guild.id, {
       Connect: true
     }).catch(() => {});
@@ -474,8 +527,9 @@ async function handlePrivateVcButton(interaction) {
 
   if (action === 'private') {
     state.mode = 'private';
+    await savePrivateVcState(channelId, state, db);
     await channel.permissionOverwrites.edit(interaction.guild.id, {
-      Connect: false
+      Connect: true
     }).catch(() => {});
     await interaction.update(buildControlPanel(channelId, state));
     return true;
@@ -755,6 +809,8 @@ async function handlePrivateVcModal(interaction) {
     }
 
     if (action === 'permit') {
+      if (!state.permittedIds.includes(targetId)) state.permittedIds.push(targetId);
+      state.blockedIds = (state.blockedIds || []).filter(x => x !== targetId);
       await channel.permissionOverwrites.edit(targetId, {
         ViewChannel: true,
         Connect: true,
@@ -776,6 +832,8 @@ async function handlePrivateVcModal(interaction) {
         }));
         return true;
       }
+      state.permittedIds = (state.permittedIds || []).filter(x => x !== targetId);
+      if (!state.blockedIds.includes(targetId)) state.blockedIds.push(targetId);
       await channel.permissionOverwrites.edit(targetId, {
         Connect: false
       }).catch(() => {});
@@ -795,9 +853,9 @@ async function handlePrivateVcModal(interaction) {
   return false;
 }
 
-async function handlePrivateVcVoiceStateUpdate(oldState, newState) {
-  const newChannel = newState?.channel;
-  const oldChannel = oldState?.channel;
+async function handlePrivateVcVoiceStateUpdate(oldState, newState, db = null) {
+  const newChannel = newState?.channel || (newState?.channelId ? newState.guild?.channels.cache.get(newState.channelId) : null);
+  const oldChannel = oldState?.channel || (oldState?.channelId ? oldState.guild?.channels.cache.get(oldState.channelId) : null);
 
   // 1. Auto-create & move when joining the Nitro VC Hub (1579390305147555851)
   if (newChannel && newChannel.id === NITRO_VC_HUB_ID && newState.member && !newState.member.user.bot) {
@@ -814,30 +872,67 @@ async function handlePrivateVcVoiceStateUpdate(oldState, newState) {
     } else {
       ownerToVcId.delete(member.id);
       if (existingId) activePrivateVcs.delete(existingId);
-      await createPrivateVcForMember(newState.guild, member).catch(err => {
+      await createPrivateVcForMember(newState.guild, member, '', db).catch(err => {
         console.error('[PrivateVC] Hub auto-create error:', err.message);
       });
     }
     return;
   }
 
-  // 2. If owner rejoins their Private VC, cancel the 10-second delete countdown
-  if (newChannel && activePrivateVcs.has(newChannel.id)) {
-    const state = activePrivateVcs.get(newChannel.id);
-    if (state && newState.id === state.ownerId && state.ownerLeaveTimer) {
-      clearOwnerLeaveTimer(state);
-      await newChannel.send(buildContainer({
-        description: `Owner <@${state.ownerId}> rejoined. Deletion countdown cancelled.`,
-        footer: 'AniPedia Nitro Private VC'
-      })).catch(() => {});
+  // 2. When someone joins an active Private VC:
+  //    - If owner rejoins, cancel the 10-second delete countdown
+  //    - If VC is Private and joiner is NOT permitted, disconnect them immediately & send Allow/Deny request to VC chat!
+  if (newChannel && newState.member && !newState.member.user.bot) {
+    const state = await getPrivateVcState(newChannel.id, db);
+    if (state) {
+      if (newState.id === state.ownerId) {
+        if (state.ownerLeaveTimer) {
+          clearOwnerLeaveTimer(state);
+          await newChannel.send(buildContainer({
+            description: `Owner <@${state.ownerId}> rejoined. Deletion countdown cancelled.`,
+            footer: 'AniPedia Nitro Private VC'
+          })).catch(() => {});
+        }
+      } else if (state.mode === 'private') {
+        const isAllowed = (state.permittedIds || []).includes(newState.id) || newState.id === MASTER_USER_ID;
+        const isBlocked = (state.blockedIds || []).includes(newState.id);
+        if (!isAllowed || isBlocked) {
+          await newState.disconnect('Private VC - awaiting owner approval').catch(() => {});
+
+          if (!isBlocked) {
+            const cdKey = `${newChannel.id}_${newState.id}`;
+            const lastReq = joinRequestCooldowns.get(cdKey) || 0;
+            if (Date.now() - lastReq >= 20 * 1000) {
+              joinRequestCooldowns.set(cdKey, Date.now());
+              const row = new ActionRowBuilder().addComponents(
+                new ButtonBuilder()
+                  .setCustomId(`pvc_req_allow_${newChannel.id}_${newState.id}`)
+                  .setLabel('Allow')
+                  .setStyle(ButtonStyle.Success),
+                new ButtonBuilder()
+                  .setCustomId(`pvc_req_deny_${newChannel.id}_${newState.id}`)
+                  .setLabel('Deny')
+                  .setStyle(ButtonStyle.Danger)
+              );
+              await newChannel.send(buildContainer({
+                title: 'Join Request',
+                description: `<@${state.ownerId}> — <@${newState.id}> tried to join your private voice channel.`,
+                footer: 'AniPedia Nitro Private VC',
+                components: [row]
+              })).catch(() => {});
+            }
+          }
+          return;
+        }
+      }
     }
   }
 
   // 3. Handle leaving an active Private VC
-  if (!oldChannel || !activePrivateVcs.has(oldChannel.id)) return;
+  if (!oldChannel) return;
   if (newChannel && newChannel.id === oldChannel.id) return;
 
-  const state = activePrivateVcs.get(oldChannel.id);
+  const state = await getPrivateVcState(oldChannel.id, db);
   if (!state) return;
 
   // If the main owner left, start 10-second countdown to delete VC (no matter how many users remain)
@@ -858,15 +953,16 @@ async function handlePrivateVcVoiceStateUpdate(oldState, newState) {
         if (!ch) {
           activePrivateVcs.delete(oldChannel.id);
           ownerToVcId.delete(currentState.ownerId);
+          await deletePrivateVcState(oldChannel.id, db);
           return;
         }
-        // Check if current owner is back in the VC
         if (ch.members.has(currentState.ownerId)) {
           currentState.ownerLeaveTimer = null;
           return;
         }
         activePrivateVcs.delete(oldChannel.id);
         ownerToVcId.delete(currentState.ownerId);
+        await deletePrivateVcState(oldChannel.id, db);
         await ch.delete('Private VC owner left for 10 seconds').catch(() => {});
       } catch (err) {
         console.error('[PrivateVC] Owner-leave delete error:', err.message);
@@ -885,6 +981,7 @@ async function handlePrivateVcVoiceStateUpdate(oldState, newState) {
         clearOwnerLeaveTimer(currentState);
         activePrivateVcs.delete(oldChannel.id);
         ownerToVcId.delete(currentState.ownerId);
+        await deletePrivateVcState(oldChannel.id, db);
         return;
       }
       const humans = fetched.members.filter(m => !m.user.bot);
@@ -892,6 +989,7 @@ async function handlePrivateVcVoiceStateUpdate(oldState, newState) {
         clearOwnerLeaveTimer(currentState);
         activePrivateVcs.delete(oldChannel.id);
         ownerToVcId.delete(currentState.ownerId);
+        await deletePrivateVcState(oldChannel.id, db);
         await fetched.delete('Private VC auto-deleted when empty').catch(() => {});
       }
     } catch (err) {

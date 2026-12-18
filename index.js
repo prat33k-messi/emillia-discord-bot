@@ -6557,7 +6557,7 @@ client.on('messageCreate', async (message) => {
       return;
     }
 
-    if (startsWithPrefix && await handlePrivateVcCommand(message, sendContainer)) {
+    if (startsWithPrefix && await handlePrivateVcCommand(message, sendContainer, db)) {
       return;
     }
 
@@ -8130,7 +8130,7 @@ client.on('interactionCreate', async (interaction) => {
       if (handled) return;
     }
     if (interaction.customId.startsWith('pvc_')) {
-      const handled = await handlePrivateVcButton(interaction);
+      const handled = await handlePrivateVcButton(interaction, db);
       if (handled) return;
     }
     if (interaction.customId.startsWith('enforce_verify_run_')) {
@@ -9298,7 +9298,7 @@ client.on('interactionCreate', async (interaction) => {
 });
 
 client.on('voiceStateUpdate', (oldState, newState) => {
-  handlePrivateVcVoiceStateUpdate(oldState, newState);
+  handlePrivateVcVoiceStateUpdate(oldState, newState, db);
 });
 
 client.login(process.env.DISCORD_TOKEN);
