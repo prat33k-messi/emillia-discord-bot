@@ -137,7 +137,8 @@ async function getLfProfile(userId, db = null) {
     animeImage: '',
     charName: '',
     charImage: '',
-    bestieId: ''
+    bestieId: '',
+    birthday: ''
   };
   if (db) {
     try {
@@ -415,19 +416,41 @@ async function generateLfCard(member, profile, guild, db) {
   ctx.fillStyle = '#e5e7eb';
   ctx.fillText(iqLabel, iqX + 13, 171);
 
+  // Server Join Date & Birthday line
+  const joinedStr = member.joinedAt
+    ? member.joinedAt.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })
+    : 'Unknown';
+  const bdayStr = profile.birthday || 'Not Set';
+
+  ctx.textAlign = 'left';
+  ctx.font = `17px ${CARD_FONT}`;
+  ctx.fillStyle = neonColor;
+  ctx.fillText('Joined:', leftX, 206);
+  const joinedLabelW = ctx.measureText('Joined: ').width;
+  ctx.fillStyle = '#d1d5db';
+  ctx.fillText(joinedStr, leftX + joinedLabelW, 206);
+  const joinedValW = ctx.measureText(joinedStr).width;
+
+  const bdayLabelX = leftX + joinedLabelW + joinedValW + 24;
+  ctx.fillStyle = neonColor;
+  ctx.fillText('Birthday:', bdayLabelX, 206);
+  const bdayLabelW = ctx.measureText('Birthday: ').width;
+  ctx.fillStyle = '#d1d5db';
+  ctx.fillText(bdayStr, bdayLabelX + bdayLabelW, 206);
+
   // Bio Section
   ctx.fillStyle = neonColor;
   ctx.font = `bold 16px ${CARD_FONT}`;
-  ctx.fillText('BIO', leftX, 222);
+  ctx.fillText('BIO', leftX, 240);
 
   ctx.fillStyle = '#e5e7eb';
   ctx.font = `20px ${CARD_FONT}`;
-  drawWrappedText(ctx, profile.bio, leftX, 252, 650, 28, 2);
+  drawWrappedText(ctx, profile.bio, leftX, 268, 650, 26, 2);
 
   // Favorite Anime & Character Boxes (with AniList / Custom small thumbnails)
-  const boxY = 315;
+  const boxY = 326;
   const boxW = 435;
-  const boxH = 112;
+  const boxH = 108;
 
   const drawFavBox = async (bx, label, itemName, imgUrl) => {
     ctx.fillStyle = 'rgba(17, 18, 24, 0.85)';
@@ -534,7 +557,7 @@ async function handleLfCommand(message, client, db, sendContainer) {
 
   const lfCmds = new Set([
     'setuplf', 'setname', 'setbio', 'setanime', 'setchar', 'setcharacter',
-    'setbestie', 'setgender', 'settheme', 'lf'
+    'setbestie', 'setbday', 'setbirthday', 'setgender', 'settheme', 'lf'
   ]);
   if (!lfCmds.has(cmd)) return false;
 
@@ -552,6 +575,7 @@ async function handleLfCommand(message, client, db, sendContainer) {
         `Use the commands below to build your personal **LF Card**:\n\n` +
         `• \`<setname <your name>\` — Set your card name\n` +
         `• \`<setbio <your bio>\` — Set your bio\n` +
+        `• \`<setbday <DD-MM>\` — Set your birthday (e.g. \`24-12\` or \`Dec 24\`)\n` +
         `• \`<setanime <name>\` — Search AniList (or attach your own image)\n` +
         `• \`<setchar <name>\` — Search AniList character (or attach your own image)\n` +
         `• \`<setbestie @user\` — Set your Bestie\n` +
@@ -612,6 +636,34 @@ async function handleLfCommand(message, client, db, sendContainer) {
     profile.bestieId = target.id;
     await saveLfProfile(authorId, profile, db);
     await sendContainer(message, `LF Card Bestie set to <@${target.id}>.`);
+    return true;
+  }
+
+  if (cmd === 'setbday' || cmd === 'setbirthday') {
+    const raw = args.slice(1).join(' ').trim();
+    if (!raw) {
+      await sendContainer(message, 'Usage: `<setbday 24-12` or `<setbday Dec 24`');
+      return true;
+    }
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    let formatted = '';
+    const numMatch = raw.match(/^(\d{1,2})[\/\-](\d{1,2})(?:[\/\-]\d{2,4})?$/);
+    if (numMatch) {
+      const day = parseInt(numMatch[1], 10);
+      const mon = parseInt(numMatch[2], 10);
+      if (mon >= 1 && mon <= 12 && day >= 1 && day <= 31) {
+        formatted = `${months[mon - 1]} ${String(day).padStart(2, '0')}`;
+      }
+    } else {
+      formatted = raw.slice(0, 20);
+    }
+    if (!formatted) {
+      await sendContainer(message, 'Invalid date. Example: `<setbday 24-12` or `<setbday Dec 24`');
+      return true;
+    }
+    profile.birthday = formatted;
+    await saveLfProfile(authorId, profile, db);
+    await sendContainer(message, `LF Card birthday set to **${formatted}**.`);
     return true;
   }
 
