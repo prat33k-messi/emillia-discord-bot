@@ -21,6 +21,7 @@ const { loadUserFixedStats, fixedAuraCache, fixedIqCache } = require('./fixed-st
 
 const MASTER_USER_ID = '1013822181379162142';
 const LF_SETUP_CHANNEL_ID = '1555229239727493150';
+const VERIFIED_ROLE_ID = '1572669219596804186';
 
 // Test Mode: true = only Master (1013822181379162142) can use LF Card commands
 let LF_TEST_MODE = true;
@@ -138,7 +139,10 @@ async function getLfProfile(userId, db = null) {
     charName: '',
     charImage: '',
     bestieId: '',
-    birthday: ''
+    birthday: '',
+    dmStatus: '',
+    continent: '',
+    specialInfo: ''
   };
   if (db) {
     try {
@@ -362,95 +366,114 @@ async function generateLfCard(member, profile, guild, db) {
   // Name & Handle
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffffff';
-  ctx.font = `bold 38px ${CARD_FONT}`;
-  ctx.fillText((profile.name || member.displayName).slice(0, 24), leftX, 100);
+  ctx.font = `bold 36px ${CARD_FONT}`;
+  ctx.fillText((profile.name || member.displayName).slice(0, 24), leftX, 92);
 
   ctx.fillStyle = '#9ca3af';
-  ctx.font = `20px ${CARD_FONT}`;
-  ctx.fillText(`@${member.user.username}`, leftX, 130);
+  ctx.font = `18px ${CARD_FONT}`;
+  ctx.fillText(`@${member.user.username}`, leftX, 118);
 
-  // Highest Role + Level Pills
-  ctx.font = `bold 18px ${CARD_FONT}`;
+  // Highest Role + Level + Aura + IQ Pills
+  ctx.font = `bold 17px ${CARD_FONT}`;
   const roleLabel = highestRole.slice(0, 22);
-  const roleW = Math.min(260, ctx.measureText(roleLabel).width + 28);
+  const roleW = Math.min(250, ctx.measureText(roleLabel).width + 26);
   ctx.fillStyle = 'rgba(255,255,255,0.08)';
   ctx.beginPath();
-  ctx.roundRect(leftX, 148, roleW, 34, 10);
+  ctx.roundRect(leftX, 134, roleW, 32, 9);
   ctx.fill();
   ctx.strokeStyle = roleColor;
   ctx.lineWidth = 1.5;
   ctx.stroke();
   ctx.fillStyle = roleColor;
-  ctx.fillText(roleLabel, leftX + 14, 171);
+  ctx.fillText(roleLabel, leftX + 13, 156);
 
   const lvlLabel = `Level ${levelData.level || 1}`;
-  const lvlX = leftX + roleW + 14;
-  const lvlW = ctx.measureText(lvlLabel).width + 28;
+  const lvlX = leftX + roleW + 12;
+  const lvlW = ctx.measureText(lvlLabel).width + 26;
   ctx.fillStyle = 'rgba(255,255,255,0.08)';
   ctx.beginPath();
-  ctx.roundRect(lvlX, 148, lvlW, 34, 10);
+  ctx.roundRect(lvlX, 134, lvlW, 32, 9);
   ctx.fill();
   ctx.strokeStyle = neonColor;
   ctx.stroke();
   ctx.fillStyle = '#ffffff';
-  ctx.fillText(lvlLabel, lvlX + 14, 171);
+  ctx.fillText(lvlLabel, lvlX + 13, 156);
 
-  // Aura & IQ Pills
   const auraLabel = `Aura: ${auraVal !== undefined ? `${auraVal}%` : 'Unrolled'}`;
   const iqLabel = `IQ: ${iqVal !== undefined ? iqVal : 'Unrolled'}`;
-  const auraX = lvlX + lvlW + 14;
-  const auraW = ctx.measureText(auraLabel).width + 26;
+  const auraX = lvlX + lvlW + 12;
+  const auraW = ctx.measureText(auraLabel).width + 24;
   ctx.fillStyle = 'rgba(255,255,255,0.06)';
   ctx.beginPath();
-  ctx.roundRect(auraX, 148, auraW, 34, 10);
+  ctx.roundRect(auraX, 134, auraW, 32, 9);
   ctx.fill();
   ctx.fillStyle = '#e5e7eb';
-  ctx.fillText(auraLabel, auraX + 13, 171);
+  ctx.fillText(auraLabel, auraX + 12, 156);
 
-  const iqX = auraX + auraW + 12;
-  const iqW = ctx.measureText(iqLabel).width + 26;
+  const iqX = auraX + auraW + 10;
+  const iqW = ctx.measureText(iqLabel).width + 24;
   ctx.fillStyle = 'rgba(255,255,255,0.06)';
   ctx.beginPath();
-  ctx.roundRect(iqX, 148, iqW, 34, 10);
+  ctx.roundRect(iqX, 134, iqW, 32, 9);
   ctx.fill();
   ctx.fillStyle = '#e5e7eb';
-  ctx.fillText(iqLabel, iqX + 13, 171);
+  ctx.fillText(iqLabel, iqX + 12, 156);
 
-  // Server Join Date & Birthday line
+  // Server Join Date, Birthday, DM Status & Continent Strip
   const joinedStr = member.joinedAt
     ? member.joinedAt.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })
     : 'Unknown';
-  const bdayStr = profile.birthday || 'Not Set';
+  const metaPairs = [
+    ['Joined:', joinedStr],
+    ['Bday:', profile.birthday || 'Not Set'],
+    ['DMs:', profile.dmStatus || 'Not Set'],
+    ['Region:', profile.continent || 'Not Set']
+  ];
 
   ctx.textAlign = 'left';
-  ctx.font = `17px ${CARD_FONT}`;
-  ctx.fillStyle = neonColor;
-  ctx.fillText('Joined:', leftX, 206);
-  const joinedLabelW = ctx.measureText('Joined: ').width;
-  ctx.fillStyle = '#d1d5db';
-  ctx.fillText(joinedStr, leftX + joinedLabelW, 206);
-  const joinedValW = ctx.measureText(joinedStr).width;
-
-  const bdayLabelX = leftX + joinedLabelW + joinedValW + 24;
-  ctx.fillStyle = neonColor;
-  ctx.fillText('Birthday:', bdayLabelX, 206);
-  const bdayLabelW = ctx.measureText('Birthday: ').width;
-  ctx.fillStyle = '#d1d5db';
-  ctx.fillText(bdayStr, bdayLabelX + bdayLabelW, 206);
+  ctx.font = `15px ${CARD_FONT}`;
+  let metaX = leftX;
+  for (let i = 0; i < metaPairs.length; i++) {
+    const [lbl, val] = metaPairs[i];
+    ctx.fillStyle = neonColor;
+    ctx.fillText(lbl, metaX, 190);
+    metaX += ctx.measureText(`${lbl} `).width;
+    ctx.fillStyle = '#d1d5db';
+    ctx.fillText(val, metaX, 190);
+    metaX += ctx.measureText(val).width + 18;
+  }
 
   // Bio Section
   ctx.fillStyle = neonColor;
-  ctx.font = `bold 16px ${CARD_FONT}`;
-  ctx.fillText('BIO', leftX, 240);
+  ctx.font = `bold 15px ${CARD_FONT}`;
+  ctx.fillText('BIO', leftX, 222);
 
   ctx.fillStyle = '#e5e7eb';
-  ctx.font = `20px ${CARD_FONT}`;
-  drawWrappedText(ctx, profile.bio, leftX, 268, 650, 26, 2);
+  ctx.font = `19px ${CARD_FONT}`;
+  drawWrappedText(ctx, profile.bio, leftX, 246, 650, 24, 2);
+
+  // Creative Special Info Badge Strip
+  const specialText = (profile.specialInfo || '').trim() || 'Not Set (use <setinfo)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+  ctx.beginPath();
+  ctx.roundRect(leftX, 286, 655, 34, 9);
+  ctx.fill();
+  ctx.strokeStyle = glowColor;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  ctx.fillStyle = neonColor;
+  ctx.font = `bold 13px ${CARD_FONT}`;
+  ctx.fillText('SPECIAL INFO', leftX + 12, 308);
+  const spLabelW = ctx.measureText('SPECIAL INFO   ').width;
+  ctx.fillStyle = '#f3f4f6';
+  ctx.font = `16px ${CARD_FONT}`;
+  drawWrappedText(ctx, specialText, leftX + 12 + spLabelW, 308, 655 - spLabelW - 24, 20, 1);
 
   // Favorite Anime & Character Boxes (with AniList / Custom small thumbnails)
-  const boxY = 326;
+  const boxY = 336;
   const boxW = 435;
-  const boxH = 108;
+  const boxH = 104;
 
   const drawFavBox = async (bx, label, itemName, imgUrl) => {
     ctx.fillStyle = 'rgba(17, 18, 24, 0.85)';
@@ -539,10 +562,49 @@ async function generateLfCard(member, profile, guild, db) {
     ctx.fillText('Bestie: Not Set (use <setbestie @user)', leftX, bestieY + 6);
   }
 
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#6b7280';
-  ctx.font = `15px ${CARD_FONT}`;
-  ctx.fillText('AniPedia Lifestyle Card', width - 52, bestieY + 12);
+  const isVerified = member.roles?.cache?.has(VERIFIED_ROLE_ID) ||
+    member.roles?.cache?.some(r => r.name.toLowerCase().includes('verified'));
+
+  if (isVerified) {
+    // Official "ANI VERIFIED" tilted circular seal stamp on bottom-right
+    const stampX = width - 108;
+    const stampY = 492;
+    ctx.save();
+    ctx.translate(stampX, stampY);
+    ctx.rotate(-0.24);
+
+    ctx.strokeStyle = neonColor;
+    ctx.fillStyle = 'rgba(17, 18, 24, 0.85)';
+    ctx.lineWidth = 2.5;
+    ctx.shadowColor = neonColor;
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.arc(0, 0, 42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.shadowBlur = 0;
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.arc(0, 0, 35, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `bold 18px ${CARD_FONT}`;
+    ctx.fillText('ANI', 0, -2);
+    ctx.fillStyle = neonColor;
+    ctx.font = `bold 11px ${CARD_FONT}`;
+    ctx.fillText('VERIFIED', 0, 14);
+    ctx.restore();
+  } else {
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#6b7280';
+    ctx.font = `15px ${CARD_FONT}`;
+    ctx.fillText('AniPedia Lifestyle Card', width - 52, bestieY + 12);
+  }
 
   return { buffer: canvas.toBuffer('image/png'), ext: 'png' };
 }
@@ -557,7 +619,8 @@ async function handleLfCommand(message, client, db, sendContainer) {
 
   const lfCmds = new Set([
     'setuplf', 'setname', 'setbio', 'setanime', 'setchar', 'setcharacter',
-    'setbestie', 'setbday', 'setbirthday', 'setgender', 'settheme', 'lf'
+    'setbestie', 'setbday', 'setbirthday', 'setdm', 'setcontinent', 'setregion',
+    'setinfo', 'setspecial', 'setgender', 'settheme', 'lf'
   ]);
   if (!lfCmds.has(cmd)) return false;
 
@@ -576,6 +639,9 @@ async function handleLfCommand(message, client, db, sendContainer) {
         `• \`<setname <your name>\` — Set your card name\n` +
         `• \`<setbio <your bio>\` — Set your bio\n` +
         `• \`<setbday <DD-MM>\` — Set your birthday (e.g. \`24-12\` or \`Dec 24\`)\n` +
+        `• \`<setdm open|closed\` — Set DM status (\`yes\`/\`no\` or \`open\`/\`closed\`)\n` +
+        `• \`<setcontinent <continent>\` — Set your continent (e.g. \`Asia\`, \`Europe\`)\n` +
+        `• \`<setinfo <text>\` — Add any special info or vibe\n` +
         `• \`<setanime <name>\` — Search AniList (or attach your own image)\n` +
         `• \`<setchar <name>\` — Search AniList character (or attach your own image)\n` +
         `• \`<setbestie @user\` — Set your Bestie\n` +
@@ -664,6 +730,43 @@ async function handleLfCommand(message, client, db, sendContainer) {
     profile.birthday = formatted;
     await saveLfProfile(authorId, profile, db);
     await sendContainer(message, `LF Card birthday set to **${formatted}**.`);
+    return true;
+  }
+
+  if (cmd === 'setdm') {
+    const val = (args[1] || '').toLowerCase();
+    if (!['yes', 'no', 'open', 'closed', 'close'].includes(val)) {
+      await sendContainer(message, 'Usage: `<setdm yes` (Open) or `<setdm no` (Closed).');
+      return true;
+    }
+    const status = (val === 'yes' || val === 'open') ? 'Open' : 'Closed';
+    profile.dmStatus = status;
+    await saveLfProfile(authorId, profile, db);
+    await sendContainer(message, `LF Card DM status set to **${status}**.`);
+    return true;
+  }
+
+  if (cmd === 'setcontinent' || cmd === 'setregion') {
+    const val = args.slice(1).join(' ').trim().slice(0, 24);
+    if (!val) {
+      await sendContainer(message, 'Usage: `<setcontinent Asia` (or Europe, North America, etc.)');
+      return true;
+    }
+    profile.continent = val;
+    await saveLfProfile(authorId, profile, db);
+    await sendContainer(message, `LF Card continent set to **${val}**.`);
+    return true;
+  }
+
+  if (cmd === 'setinfo' || cmd === 'setspecial') {
+    const val = args.slice(1).join(' ').trim().slice(0, 60);
+    if (!val) {
+      await sendContainer(message, 'Usage: `<setinfo <short special note>`');
+      return true;
+    }
+    profile.specialInfo = val;
+    await saveLfProfile(authorId, profile, db);
+    await sendContainer(message, `LF Card special info set to **${val}**.`);
     return true;
   }
 
