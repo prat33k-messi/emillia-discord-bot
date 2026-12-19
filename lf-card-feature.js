@@ -364,14 +364,41 @@ async function generateLfCard(member, profile, guild, db) {
   const leftX = 62;
 
   // Name & Handle
+  const displayNameText = (profile.name || member.displayName).slice(0, 20);
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffffff';
   ctx.font = `bold 36px ${CARD_FONT}`;
-  ctx.fillText((profile.name || member.displayName).slice(0, 24), leftX, 92);
+  ctx.fillText(displayNameText, leftX, 92);
+  const nameWidth = ctx.measureText(displayNameText).width;
 
   ctx.fillStyle = '#9ca3af';
   ctx.font = `18px ${CARD_FONT}`;
-  ctx.fillText(`@${member.user.username}`, leftX, 118);
+  const handleText = `@${member.user.username}`;
+  ctx.fillText(handleText, leftX, 118);
+  const handleWidth = ctx.measureText(handleText).width;
+
+  // Joined, Bday, DMs, Region in a clean 2x2 grid to the right of Name (left of PFP)
+  const joinedStr = member.joinedAt
+    ? member.joinedAt.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })
+    : 'Unknown';
+  const col1X = Math.max(340, leftX + Math.max(nameWidth, handleWidth) + 34);
+  const col2X = Math.min(590, col1X + 190);
+
+  const drawMetaItem = (mx, my, lbl, val) => {
+    ctx.textAlign = 'left';
+    ctx.font = `bold 15px ${CARD_FONT}`;
+    ctx.fillStyle = neonColor;
+    ctx.fillText(lbl, mx, my);
+    const lw = ctx.measureText(`${lbl} `).width;
+    ctx.font = `15px ${CARD_FONT}`;
+    ctx.fillStyle = '#d1d5db';
+    ctx.fillText(val, mx + lw, my);
+  };
+
+  drawMetaItem(col1X, 86, 'Joined:', joinedStr);
+  drawMetaItem(col2X, 86, 'Bday:', profile.birthday || 'Not Set');
+  drawMetaItem(col1X, 114, 'DMs:', profile.dmStatus || 'Not Set');
+  drawMetaItem(col2X, 114, 'Region:', profile.continent || 'Not Set');
 
   // Highest Role + Level + Aura + IQ Pills
   ctx.font = `bold 17px ${CARD_FONT}`;
@@ -379,25 +406,25 @@ async function generateLfCard(member, profile, guild, db) {
   const roleW = Math.min(250, ctx.measureText(roleLabel).width + 26);
   ctx.fillStyle = 'rgba(255,255,255,0.08)';
   ctx.beginPath();
-  ctx.roundRect(leftX, 134, roleW, 32, 9);
+  ctx.roundRect(leftX, 140, roleW, 32, 9);
   ctx.fill();
   ctx.strokeStyle = roleColor;
   ctx.lineWidth = 1.5;
   ctx.stroke();
   ctx.fillStyle = roleColor;
-  ctx.fillText(roleLabel, leftX + 13, 156);
+  ctx.fillText(roleLabel, leftX + 13, 162);
 
   const lvlLabel = `Level ${levelData.level || 1}`;
   const lvlX = leftX + roleW + 12;
   const lvlW = ctx.measureText(lvlLabel).width + 26;
   ctx.fillStyle = 'rgba(255,255,255,0.08)';
   ctx.beginPath();
-  ctx.roundRect(lvlX, 134, lvlW, 32, 9);
+  ctx.roundRect(lvlX, 140, lvlW, 32, 9);
   ctx.fill();
   ctx.strokeStyle = neonColor;
   ctx.stroke();
   ctx.fillStyle = '#ffffff';
-  ctx.fillText(lvlLabel, lvlX + 13, 156);
+  ctx.fillText(lvlLabel, lvlX + 13, 162);
 
   const auraLabel = `Aura: ${auraVal !== undefined ? `${auraVal}%` : 'Unrolled'}`;
   const iqLabel = `IQ: ${iqVal !== undefined ? iqVal : 'Unrolled'}`;
@@ -405,58 +432,34 @@ async function generateLfCard(member, profile, guild, db) {
   const auraW = ctx.measureText(auraLabel).width + 24;
   ctx.fillStyle = 'rgba(255,255,255,0.06)';
   ctx.beginPath();
-  ctx.roundRect(auraX, 134, auraW, 32, 9);
+  ctx.roundRect(auraX, 140, auraW, 32, 9);
   ctx.fill();
   ctx.fillStyle = '#e5e7eb';
-  ctx.fillText(auraLabel, auraX + 12, 156);
+  ctx.fillText(auraLabel, auraX + 12, 162);
 
   const iqX = auraX + auraW + 10;
   const iqW = ctx.measureText(iqLabel).width + 24;
   ctx.fillStyle = 'rgba(255,255,255,0.06)';
   ctx.beginPath();
-  ctx.roundRect(iqX, 134, iqW, 32, 9);
+  ctx.roundRect(iqX, 140, iqW, 32, 9);
   ctx.fill();
   ctx.fillStyle = '#e5e7eb';
-  ctx.fillText(iqLabel, iqX + 12, 156);
-
-  // Server Join Date, Birthday, DM Status & Continent Strip
-  const joinedStr = member.joinedAt
-    ? member.joinedAt.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })
-    : 'Unknown';
-  const metaPairs = [
-    ['Joined:', joinedStr],
-    ['Bday:', profile.birthday || 'Not Set'],
-    ['DMs:', profile.dmStatus || 'Not Set'],
-    ['Region:', profile.continent || 'Not Set']
-  ];
-
-  ctx.textAlign = 'left';
-  ctx.font = `15px ${CARD_FONT}`;
-  let metaX = leftX;
-  for (let i = 0; i < metaPairs.length; i++) {
-    const [lbl, val] = metaPairs[i];
-    ctx.fillStyle = neonColor;
-    ctx.fillText(lbl, metaX, 190);
-    metaX += ctx.measureText(`${lbl} `).width;
-    ctx.fillStyle = '#d1d5db';
-    ctx.fillText(val, metaX, 190);
-    metaX += ctx.measureText(val).width + 18;
-  }
+  ctx.fillText(iqLabel, iqX + 12, 162);
 
   // Bio Section
   ctx.fillStyle = neonColor;
   ctx.font = `bold 15px ${CARD_FONT}`;
-  ctx.fillText('BIO', leftX, 222);
+  ctx.fillText('BIO', leftX, 206);
 
   ctx.fillStyle = '#e5e7eb';
   ctx.font = `19px ${CARD_FONT}`;
-  drawWrappedText(ctx, profile.bio, leftX, 246, 650, 24, 2);
+  drawWrappedText(ctx, profile.bio, leftX, 232, 650, 24, 2);
 
   // Creative Special Info Badge Strip
   const specialText = (profile.specialInfo || '').trim() || 'Not Set (use <setinfo)';
   ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
   ctx.beginPath();
-  ctx.roundRect(leftX, 286, 655, 34, 9);
+  ctx.roundRect(leftX, 282, 655, 34, 9);
   ctx.fill();
   ctx.strokeStyle = glowColor;
   ctx.lineWidth = 1.2;
@@ -464,11 +467,11 @@ async function generateLfCard(member, profile, guild, db) {
 
   ctx.fillStyle = neonColor;
   ctx.font = `bold 13px ${CARD_FONT}`;
-  ctx.fillText('SPECIAL INFO', leftX + 12, 308);
+  ctx.fillText('SPECIAL INFO', leftX + 12, 304);
   const spLabelW = ctx.measureText('SPECIAL INFO   ').width;
   ctx.fillStyle = '#f3f4f6';
   ctx.font = `16px ${CARD_FONT}`;
-  drawWrappedText(ctx, specialText, leftX + 12 + spLabelW, 308, 655 - spLabelW - 24, 20, 1);
+  drawWrappedText(ctx, specialText, leftX + 12 + spLabelW, 304, 655 - spLabelW - 24, 20, 1);
 
   // Favorite Anime & Character Boxes (with AniList / Custom small thumbnails)
   const boxY = 336;
