@@ -636,15 +636,16 @@ async function handleLfCommand(message, client, db, sendContainer) {
       new ButtonBuilder().setCustomId('lf_preview').setLabel('Preview LF Card').setStyle(ButtonStyle.Success)
     );
     await sendContainer(targetCh, {
-      title: 'Create Your AniPedia Lifestyle Card',
       description:
-        `Click the buttons below to set up your personal **LF Card** privately *(no one else can see your setup)*.\n\n` +
-        `• **Edit Profile:** Name, Bio, Birthday, Region & Special Info\n` +
-        `• **Set Anime & Char:** Searches AniList automatically\n` +
-        `• **Set Bestie:** Pick your Bestie in 1 click\n` +
-        `• **DMs & Theme:** Choose Open/Closed DMs and Male (Red) / Female (Pink)\n\n` +
-        `Once ready, run \`<lf\` in <#1568586444979703818> to show your card.`,
-      footer: 'AniPedia Lifestyle Card',
+        `## Create Your AniPedia Lifestyle Card\n` +
+        `> *Set up your personal **LF Card** privately — nobody else can see your setup.*\n\n` +
+        `**• Edit Profile** — Name, Bio, Birthday, Region & Special Info\n` +
+        `**• Set Anime & Char** — Searches AniList automatically\n` +
+        `**• Set Bestie** — Pick your Bestie in 1 click\n` +
+        `**• DMs & Theme** — Choose Open/Closed DMs & Red/Pink theme\n` +
+        `**• Preview LF Card** — View your card privately anytime\n\n` +
+        `When you are done, run \`<lf\` in <#1568586444979703818> to display your card.`,
+      footer: 'AniPedia Lifestyle Card • Private Setup',
       components: [row1, row2]
     });
     if (targetCh !== message.channel) {
