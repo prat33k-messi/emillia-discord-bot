@@ -288,13 +288,21 @@ async function generateLfCard(member, profile, guild, db) {
   ctx.fillStyle = sideGrad;
   ctx.fill();
 
-  // Crisp curved divider line
+  // Crisp curved divider line + subtle second outer arc line
   ctx.beginPath();
   ctx.moveTo(255, 0);
   ctx.quadraticCurveTo(435, height / 2, 255, height);
   ctx.strokeStyle = neonColor;
   ctx.lineWidth = 1.6;
   ctx.globalAlpha = 0.65;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(286, 0);
+  ctx.quadraticCurveTo(468, height / 2, 286, height);
+  ctx.strokeStyle = neonColor;
+  ctx.lineWidth = 1;
+  ctx.globalAlpha = 0.26;
   ctx.stroke();
   ctx.globalAlpha = 1;
   ctx.restore();
