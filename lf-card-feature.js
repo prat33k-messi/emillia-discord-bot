@@ -642,7 +642,7 @@ async function handleLfCommand(message, client, db, sendContainer) {
         `**• Edit Profile** — Name, Bio, Birthday, Region & Special Info\n` +
         `**• Set Anime & Char** — Searches AniList automatically\n` +
         `**• Set Bestie** — Pick your Bestie in 1 click\n` +
-        `**• DMs & Theme** — Choose Open/Closed DMs & Red/Pink theme\n` +
+        `**• DMs & Theme** — Choose Open/Closed DMs & Male/Female card theme\n` +
         `**• Preview LF Card** — View your card privately anytime\n\n` +
         `When you are done, run \`<lf\` in <#1568586444979703818> to display your card.`,
       footer: 'AniPedia Lifestyle Card • Private Setup',
@@ -963,12 +963,12 @@ async function handleLfButton(interaction, db) {
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('lf_pref_dm_open').setLabel('DMs: Open').setStyle(profile.dmStatus === 'Open' ? ButtonStyle.Success : ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_pref_dm_closed').setLabel('DMs: Closed').setStyle(profile.dmStatus === 'Closed' ? ButtonStyle.Danger : ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId('lf_pref_theme_male').setLabel('Male (Red)').setStyle(profile.theme !== 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId('lf_pref_theme_female').setLabel('Female (Pink)').setStyle(profile.theme === 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+      new ButtonBuilder().setCustomId('lf_pref_theme_male').setLabel('Male').setStyle(profile.theme !== 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('lf_pref_theme_female').setLabel('Female').setStyle(profile.theme === 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary)
     );
     await interaction.reply(buildContainer({
       title: 'DMs & Card Theme',
-      description: `Current: DMs **${profile.dmStatus || 'Not Set'}** | Theme **${profile.theme === 'female' ? 'Female (Pink)' : 'Male (Red)'}**`,
+      description: `Current: DMs **${profile.dmStatus || 'Not Set'}** | Theme **${profile.theme === 'female' ? 'Female' : 'Male'}**`,
       components: [row],
       ephemeral: true
     }));
@@ -986,12 +986,12 @@ async function handleLfButton(interaction, db) {
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('lf_pref_dm_open').setLabel('DMs: Open').setStyle(profile.dmStatus === 'Open' ? ButtonStyle.Success : ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_pref_dm_closed').setLabel('DMs: Closed').setStyle(profile.dmStatus === 'Closed' ? ButtonStyle.Danger : ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId('lf_pref_theme_male').setLabel('Male (Red)').setStyle(profile.theme !== 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId('lf_pref_theme_female').setLabel('Female (Pink)').setStyle(profile.theme === 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+      new ButtonBuilder().setCustomId('lf_pref_theme_male').setLabel('Male').setStyle(profile.theme !== 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('lf_pref_theme_female').setLabel('Female').setStyle(profile.theme === 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary)
     );
     await interaction.update(buildContainer({
       title: 'DMs & Card Theme Updated',
-      description: `Current: DMs **${profile.dmStatus || 'Not Set'}** | Theme **${profile.theme === 'female' ? 'Female (Pink)' : 'Male (Red)'}**`,
+      description: `Current: DMs **${profile.dmStatus || 'Not Set'}** | Theme **${profile.theme === 'female' ? 'Female' : 'Male'}**`,
       components: [row]
     }));
     return true;
