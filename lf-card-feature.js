@@ -299,6 +299,17 @@ async function generateLfCard(member, profile, guild, db) {
   ctx.globalAlpha = 1;
   ctx.restore();
 
+  // Crisp glowing outer rounded border
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(2, 2, width - 4, height - 4, 26);
+  ctx.strokeStyle = neonColor;
+  ctx.lineWidth = 2.5;
+  ctx.shadowColor = neonColor;
+  ctx.shadowBlur = 12;
+  ctx.stroke();
+  ctx.restore();
+
   // 2. Left Panel: Large Circular Avatar + Glowing Ring
   const avX = 185;
   const avY = 266;
