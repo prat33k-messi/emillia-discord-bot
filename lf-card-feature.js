@@ -6,6 +6,10 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  UserSelectMenuBuilder,
   ContainerBuilder,
   TextDisplayBuilder,
   SeparatorBuilder,
@@ -20,10 +24,41 @@ const { getUserLevelData } = require('./leveling-feature');
 const { loadUserFixedStats, fixedAuraCache, fixedIqCache } = require('./fixed-stats-feature');
 
 const MASTER_USER_ID = '1013822181379162142';
-const LF_SETUP_CHANNEL_ID = '1555229239727493150';
+const LF_SETUP_CHANNEL_ID = '1586459263843438632';
+const PAY_TO_WIN_CHANNEL_ID = '1583435845552181378';
 
-// Test Mode: true = only Master (1013822181379162142) can use LF Card commands
-let LF_TEST_MODE = true;
+// Live for all verified members
+let LF_TEST_MODE = false;
+
+function isNitroBooster(member) {
+  if (!member) return false;
+  if (member.id === MASTER_USER_ID) return true;
+  if (member.premiumSince) return true;
+  if (member.roles?.cache) {
+    return member.roles.cache.some(r => {
+      if (r.tags?.premiumSubscriberRole) return true;
+      const n = (r.name || '').toLowerCase();
+      return n.includes('server booster') || n.includes('nitro booster') || n === 'booster';
+    });
+  }
+  return false;
+}
+
+function formatBirthdayInput(raw) {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const numMatch = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})(?:[\/\-]\d{2,4})?$/);
+  if (numMatch) {
+    const day = parseInt(numMatch[1], 10);
+    const mon = parseInt(numMatch[2], 10);
+    if (mon >= 1 && mon <= 12 && day >= 1 && day <= 31) {
+      return `${months[mon - 1]} ${String(day).padStart(2, '0')}`;
+    }
+    return '';
+  }
+  return trimmed.slice(0, 20);
+}
 
 const CARD_FONT = 'DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
 const lfCache = new Map();
@@ -143,6 +178,7 @@ async function getLfProfile(userId, db = null) {
     dmStatus: '',
     continent: '',
     specialInfo: '',
+    customBg: '',
     views: 0
   };
   if (db) {
@@ -276,36 +312,49 @@ async function generateLfCard(member, profile, guild, db) {
   ctx.fillStyle = '#0b090e';
   ctx.fillRect(0, 0, width, height);
 
-  // Curved left accent region
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(255, 0);
-  ctx.quadraticCurveTo(435, height / 2, 255, height);
-  ctx.lineTo(0, height);
-  ctx.closePath();
-  const sideGrad = ctx.createLinearGradient(0, 0, 360, height);
-  sideGrad.addColorStop(0, sideTint);
-  sideGrad.addColorStop(1, '#12080c');
-  ctx.fillStyle = sideGrad;
-  ctx.fill();
+  let hasCustomBg = false;
+  if (profile.customBg) {
+    try {
+      const bgImg = await loadImage(profile.customBg);
+      ctx.drawImage(bgImg, 0, 0, width, height);
+      ctx.fillStyle = 'rgba(11, 9, 14, 0.58)';
+      ctx.fillRect(0, 0, width, height);
+      hasCustomBg = true;
+    } catch (e) {}
+  }
 
-  // Crisp curved divider line + subtle second outer arc line
-  ctx.beginPath();
-  ctx.moveTo(255, 0);
-  ctx.quadraticCurveTo(435, height / 2, 255, height);
-  ctx.strokeStyle = neonColor;
-  ctx.lineWidth = 1.6;
-  ctx.globalAlpha = 0.65;
-  ctx.stroke();
+  if (!hasCustomBg) {
+    // Curved left accent region
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(255, 0);
+    ctx.quadraticCurveTo(435, height / 2, 255, height);
+    ctx.lineTo(0, height);
+    ctx.closePath();
+    const sideGrad = ctx.createLinearGradient(0, 0, 360, height);
+    sideGrad.addColorStop(0, sideTint);
+    sideGrad.addColorStop(1, '#12080c');
+    ctx.fillStyle = sideGrad;
+    ctx.fill();
 
-  ctx.beginPath();
-  ctx.moveTo(286, 0);
-  ctx.quadraticCurveTo(468, height / 2, 286, height);
-  ctx.strokeStyle = neonColor;
-  ctx.lineWidth = 1;
-  ctx.globalAlpha = 0.26;
-  ctx.stroke();
-  ctx.globalAlpha = 1;
+    // Crisp curved divider line + subtle second outer arc line
+    ctx.beginPath();
+    ctx.moveTo(255, 0);
+    ctx.quadraticCurveTo(435, height / 2, 255, height);
+    ctx.strokeStyle = neonColor;
+    ctx.lineWidth = 1.6;
+    ctx.globalAlpha = 0.65;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(286, 0);
+    ctx.quadraticCurveTo(468, height / 2, 286, height);
+    ctx.strokeStyle = neonColor;
+    ctx.lineWidth = 1;
+    ctx.globalAlpha = 0.26;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
   ctx.restore();
 
   // Crisp glowing outer rounded border
@@ -561,7 +610,7 @@ async function handleLfCommand(message, client, db, sendContainer) {
   const lfCmds = new Set([
     'setuplf', 'setname', 'setbio', 'setanime', 'setchar', 'setcharacter',
     'setbestie', 'setbday', 'setbirthday', 'setdm', 'setcontinent', 'setregion',
-    'setinfo', 'setspecial', 'setgender', 'settheme', 'lf'
+    'setinfo', 'setspecial', 'setgender', 'settheme', 'setcardbg', 'lfcardbg', 'lf'
   ]);
   if (!lfCmds.has(cmd)) return false;
 
@@ -572,27 +621,63 @@ async function handleLfCommand(message, client, db, sendContainer) {
   }
 
   if (cmd === 'setuplf') {
+    if (authorId !== MASTER_USER_ID) {
+      await sendContainer(message, 'Only Master can post the LF Setup panel.');
+      return true;
+    }
     const targetCh = message.guild.channels.cache.get(LF_SETUP_CHANNEL_ID) || message.channel;
+    const row1 = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('lf_open_profile').setLabel('Edit Profile').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId('lf_open_anime').setLabel('Set Anime & Char').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('lf_open_bestie').setLabel('Set Bestie').setStyle(ButtonStyle.Secondary)
+    );
+    const row2 = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('lf_open_prefs').setLabel('DMs & Theme').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('lf_preview').setLabel('Preview LF Card').setStyle(ButtonStyle.Success)
+    );
     await sendContainer(targetCh, {
       title: 'Create Your AniPedia Lifestyle Card',
       description:
-        `Use the commands below to build your personal **LF Card**:\n\n` +
-        `• \`<setname <your name>\` — Set your card name\n` +
-        `• \`<setbio <your bio>\` — Set your bio\n` +
-        `• \`<setbday <DD-MM>\` — Set your birthday (e.g. \`24-12\` or \`Dec 24\`)\n` +
-        `• \`<setdm open|closed\` — Set DM status (\`yes\`/\`no\` or \`open\`/\`closed\`)\n` +
-        `• \`<setcontinent <continent>\` — Set your continent (e.g. \`Asia\`, \`Europe\`)\n` +
-        `• \`<setinfo <text>\` — Add any special info or vibe\n` +
-        `• \`<setanime <name>\` — Search AniList (or attach your own image)\n` +
-        `• \`<setchar <name>\` — Search AniList character (or attach your own image)\n` +
-        `• \`<setbestie @user\` — Set your Bestie\n` +
-        `• \`<setgender male|female\` — Choose Red (Male) or Pink (Female) Christmas theme\n` +
-        `• \`<lf\` — View your Lifestyle Card`,
-      footer: 'AniPedia Lifestyle Card'
+        `Click the buttons below to set up your personal **LF Card** privately *(no one else can see your setup)*.\n\n` +
+        `• **Edit Profile:** Name, Bio, Birthday, Region & Special Info\n` +
+        `• **Set Anime & Char:** Searches AniList automatically\n` +
+        `• **Set Bestie:** Pick your Bestie in 1 click\n` +
+        `• **DMs & Theme:** Choose Open/Closed DMs and Male (Red) / Female (Pink)\n\n` +
+        `Once ready, run \`<lf\` in <#1568586444979703818> to show your card.`,
+      footer: 'AniPedia Lifestyle Card',
+      components: [row1, row2]
     });
     if (targetCh !== message.channel) {
-      await sendContainer(message, `Posted LF setup guide in <#${targetCh.id}>.`);
+      await sendContainer(message, `Posted interactive LF setup panel in <#${targetCh.id}>.`);
     }
+    return true;
+  }
+
+  // Server Booster Custom Card Background (<setcardbg / <lfcardbg) in #pay-to-win only
+  if (cmd === 'setcardbg' || cmd === 'lfcardbg') {
+    if (message.channel.id !== PAY_TO_WIN_CHANNEL_ID && authorId !== MASTER_USER_ID) {
+      await sendContainer(message, `Please use \`<${cmd}\` inside <#${PAY_TO_WIN_CHANNEL_ID}>.`);
+      return true;
+    }
+    if (!isNitroBooster(message.member)) {
+      await sendContainer(message, 'Sorry, this feature is not available for every member.');
+      return true;
+    }
+    const profile = await getLfProfile(authorId, db);
+    if ((args[1] || '').toLowerCase() === 'reset') {
+      profile.customBg = '';
+      await saveLfProfile(authorId, profile, db);
+      await sendContainer(message, `<@${authorId}> • Reset your LF Card background to the default theme.`);
+      return true;
+    }
+    const attached = message.attachments?.first();
+    if (!attached || !attached.contentType?.startsWith('image/')) {
+      await sendContainer(message, `Usage: Attach an image with \`<${cmd}\` (or type \`<${cmd} reset\` to remove).`);
+      return true;
+    }
+    profile.customBg = attached.url;
+    await saveLfProfile(authorId, profile, db);
+    await sendContainer(message, `<@${authorId}> • Saved your custom Server Booster LF Card background. Run \`<lf\` to see it.`);
     return true;
   }
 
@@ -804,41 +889,281 @@ async function handleLfCommand(message, client, db, sendContainer) {
 
 async function handleLfButton(interaction, db) {
   const id = interaction.customId || '';
-  if (!id.startsWith('lf_confirm_') && !id.startsWith('lf_cancel_')) return false;
+  if (!id.startsWith('lf_')) return false;
 
-  const isConfirm = id.startsWith('lf_confirm_');
-  const token = id.replace(isConfirm ? 'lf_confirm_' : 'lf_cancel_', '');
-  const pending = pendingSelections.get(token);
-
-  if (!pending) {
-    await interaction.reply(buildContainer({ description: 'This selection has expired.', ephemeral: true }));
-    return true;
-  }
-  if (interaction.user.id !== pending.userId && interaction.user.id !== MASTER_USER_ID) {
-    await interaction.reply(buildContainer({ description: 'Only the member who searched can confirm this.', ephemeral: true }));
+  const userId = interaction.user.id;
+  if (LF_TEST_MODE && userId !== MASTER_USER_ID) {
+    await interaction.reply(buildContainer({ description: 'Sorry, the Lifestyle Card is currently in private testing.', ephemeral: true }));
     return true;
   }
 
-  pendingSelections.delete(token);
-  if (!isConfirm) {
-    await interaction.update(buildContainer({ title: 'Cancelled', description: 'Selection cancelled.' }));
+  // Open Profile Modal (Name, Bio, Birthday, Region, Special Info)
+  if (id === 'lf_open_profile') {
+    const profile = await getLfProfile(userId, db);
+    const modal = new ModalBuilder()
+      .setCustomId('lf_modal_profile')
+      .setTitle('Edit Your Lifestyle Card')
+      .addComponents(
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder().setCustomId('lf_name').setLabel('Display Name').setStyle(TextInputStyle.Short).setMaxLength(30).setValue(profile.name || '').setRequired(true)
+        ),
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder().setCustomId('lf_bio').setLabel('Bio').setStyle(TextInputStyle.Short).setMaxLength(140).setValue(profile.bio || '').setRequired(true)
+        ),
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder().setCustomId('lf_bday').setLabel('Birthday (e.g. 24-12 or Dec 24)').setStyle(TextInputStyle.Short).setMaxLength(20).setValue(profile.birthday || '').setRequired(false)
+        ),
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder().setCustomId('lf_region').setLabel('Continent / Region (e.g. Asia)').setStyle(TextInputStyle.Short).setMaxLength(24).setValue(profile.continent || '').setRequired(false)
+        ),
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder().setCustomId('lf_info').setLabel('Special Info').setStyle(TextInputStyle.Short).setMaxLength(60).setValue(profile.specialInfo || '').setRequired(false)
+        )
+      );
+    await interaction.showModal(modal);
     return true;
   }
 
-  const profile = await getLfProfile(pending.userId, db);
-  if (pending.type === 'anime') {
-    profile.animeName = pending.name;
-    profile.animeImage = pending.imageUrl;
-  } else {
-    profile.charName = pending.name;
-    profile.charImage = pending.imageUrl;
+  // Open Anime & Character Modal
+  if (id === 'lf_open_anime') {
+    const profile = await getLfProfile(userId, db);
+    const modal = new ModalBuilder()
+      .setCustomId('lf_modal_anime')
+      .setTitle('Set Favorite Anime & Character')
+      .addComponents(
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder().setCustomId('lf_anime').setLabel('Favorite Anime Name').setStyle(TextInputStyle.Short).setMaxLength(60).setValue(profile.animeName || '').setRequired(true)
+        ),
+        new ActionRowBuilder().addComponents(
+          new TextInputBuilder().setCustomId('lf_char').setLabel('Favorite Character Name').setStyle(TextInputStyle.Short).setMaxLength(60).setValue(profile.charName || '').setRequired(true)
+        )
+      );
+    await interaction.showModal(modal);
+    return true;
   }
-  await saveLfProfile(pending.userId, profile, db);
+
+  // Open Bestie UserSelectMenu
+  if (id === 'lf_open_bestie') {
+    const row = new ActionRowBuilder().addComponents(
+      new UserSelectMenuBuilder().setCustomId('lf_select_bestie').setPlaceholder('Select your Bestie').setMinValues(1).setMaxValues(1)
+    );
+    await interaction.reply(buildContainer({
+      title: 'Select Your Bestie',
+      description: 'Pick your Bestie from the menu below (only you can see this).',
+      components: [row],
+      ephemeral: true
+    }));
+    return true;
+  }
+
+  // Open DMs & Theme Buttons
+  if (id === 'lf_open_prefs') {
+    const profile = await getLfProfile(userId, db);
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('lf_pref_dm_open').setLabel('DMs: Open').setStyle(profile.dmStatus === 'Open' ? ButtonStyle.Success : ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('lf_pref_dm_closed').setLabel('DMs: Closed').setStyle(profile.dmStatus === 'Closed' ? ButtonStyle.Danger : ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('lf_pref_theme_male').setLabel('Male (Red)').setStyle(profile.theme !== 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('lf_pref_theme_female').setLabel('Female (Pink)').setStyle(profile.theme === 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+    );
+    await interaction.reply(buildContainer({
+      title: 'DMs & Card Theme',
+      description: `Current: DMs **${profile.dmStatus || 'Not Set'}** | Theme **${profile.theme === 'female' ? 'Female (Pink)' : 'Male (Red)'}**`,
+      components: [row],
+      ephemeral: true
+    }));
+    return true;
+  }
+
+  if (id.startsWith('lf_pref_')) {
+    const profile = await getLfProfile(userId, db);
+    if (id === 'lf_pref_dm_open') profile.dmStatus = 'Open';
+    else if (id === 'lf_pref_dm_closed') profile.dmStatus = 'Closed';
+    else if (id === 'lf_pref_theme_male') profile.theme = 'male';
+    else if (id === 'lf_pref_theme_female') profile.theme = 'female';
+    await saveLfProfile(userId, profile, db);
+
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('lf_pref_dm_open').setLabel('DMs: Open').setStyle(profile.dmStatus === 'Open' ? ButtonStyle.Success : ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('lf_pref_dm_closed').setLabel('DMs: Closed').setStyle(profile.dmStatus === 'Closed' ? ButtonStyle.Danger : ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('lf_pref_theme_male').setLabel('Male (Red)').setStyle(profile.theme !== 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('lf_pref_theme_female').setLabel('Female (Pink)').setStyle(profile.theme === 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+    );
+    await interaction.update(buildContainer({
+      title: 'DMs & Card Theme Updated',
+      description: `Current: DMs **${profile.dmStatus || 'Not Set'}** | Theme **${profile.theme === 'female' ? 'Female (Pink)' : 'Male (Red)'}**`,
+      components: [row]
+    }));
+    return true;
+  }
+
+  // Ephemeral Preview
+  if (id === 'lf_preview') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const profile = await getLfProfile(userId, db);
+    if (!isLfComplete(profile)) {
+      await interaction.editReply(buildContainer({
+        description: 'Please complete **Edit Profile** and **Set Anime & Char** first.'
+      }));
+      return true;
+    }
+    const { buffer, ext } = await generateLfCard(interaction.member, profile, interaction.guild, db);
+    const attachment = new AttachmentBuilder(buffer, { name: `lf_preview.${ext}` });
+    await interaction.editReply({ files: [attachment] });
+    return true;
+  }
+
+  // Confirm AniList Match (single or both)
+  if (id.startsWith('lf_confirm_') || id.startsWith('lf_cancel_')) {
+    const isConfirm = id.startsWith('lf_confirm_');
+    const token = id.replace(isConfirm ? 'lf_confirm_' : 'lf_cancel_', '');
+    const pending = pendingSelections.get(token);
+
+    if (!pending) {
+      await interaction.reply(buildContainer({ description: 'This selection has expired.', ephemeral: true }));
+      return true;
+    }
+    if (interaction.user.id !== pending.userId && interaction.user.id !== MASTER_USER_ID) {
+      await interaction.reply(buildContainer({ description: 'Only the member who searched can confirm this.', ephemeral: true }));
+      return true;
+    }
+
+    pendingSelections.delete(token);
+    if (!isConfirm) {
+      await interaction.update(buildContainer({ title: 'Cancelled', description: 'Selection cancelled.' }));
+      return true;
+    }
+
+    const profile = await getLfProfile(pending.userId, db);
+    if (pending.type === 'both') {
+      profile.animeName = pending.animeName;
+      profile.animeImage = pending.animeImage;
+      profile.charName = pending.charName;
+      profile.charImage = pending.charImage;
+      await saveLfProfile(pending.userId, profile, db);
+      await interaction.update(buildContainer({
+        title: 'Saved to LF Card',
+        description: `Saved **${pending.animeName}** and **${pending.charName}** to your LF Card.`,
+        footer: 'AniPedia Lifestyle Card'
+      }));
+      return true;
+    }
+
+    if (pending.type === 'anime') {
+      profile.animeName = pending.name;
+      profile.animeImage = pending.imageUrl;
+    } else {
+      profile.charName = pending.name;
+      profile.charImage = pending.imageUrl;
+    }
+    await saveLfProfile(pending.userId, profile, db);
+
+    await interaction.update(buildContainer({
+      title: 'Saved to LF Card',
+      description: `Set favorite ${pending.type === 'anime' ? 'anime' : 'character'} to **${pending.name}**.`,
+      footer: 'AniPedia Lifestyle Card'
+    }));
+    return true;
+  }
+
+  return false;
+}
+
+async function handleLfModal(interaction, db) {
+  const id = interaction.customId || '';
+  if (!id.startsWith('lf_modal_')) return false;
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const userId = interaction.user.id;
+  const profile = await getLfProfile(userId, db);
+
+  if (id === 'lf_modal_profile') {
+    profile.name = interaction.fields.getTextInputValue('lf_name').trim().slice(0, 30);
+    profile.bio = interaction.fields.getTextInputValue('lf_bio').trim().slice(0, 140);
+    const rawBday = interaction.fields.getTextInputValue('lf_bday').trim();
+    if (rawBday) {
+      const fmt = formatBirthdayInput(rawBday);
+      if (fmt) profile.birthday = fmt;
+    }
+    const rawRegion = interaction.fields.getTextInputValue('lf_region').trim();
+    if (rawRegion) profile.continent = rawRegion.slice(0, 24);
+    const rawInfo = interaction.fields.getTextInputValue('lf_info').trim();
+    profile.specialInfo = rawInfo.slice(0, 60);
+
+    await saveLfProfile(userId, profile, db);
+    await interaction.editReply(buildContainer({
+      title: 'Profile Saved',
+      description: 'Your LF Card profile details have been saved privately.'
+    }));
+    return true;
+  }
+
+  if (id === 'lf_modal_anime') {
+    const animeQuery = interaction.fields.getTextInputValue('lf_anime').trim();
+    const charQuery = interaction.fields.getTextInputValue('lf_char').trim();
+
+    const [animeMatch, charMatch] = await Promise.all([
+      searchAniListAnime(animeQuery),
+      searchAniListCharacter(charQuery)
+    ]);
+
+    const animeName = animeMatch?.name || animeQuery;
+    const animeImage = animeMatch?.imageUrl || '';
+    const charName = charMatch?.name || charQuery;
+    const charImage = charMatch?.imageUrl || '';
+
+    const token = `both_${Date.now()}_${userId}`;
+    pendingSelections.set(token, {
+      userId,
+      type: 'both',
+      animeName,
+      animeImage,
+      charName,
+      charImage
+    });
+
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`lf_confirm_${token}`).setLabel('Confirm').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`lf_cancel_${token}`).setLabel('Cancel').setStyle(ButtonStyle.Danger)
+    );
+
+    await interaction.editReply(buildContainer({
+      title: 'AniList Matches',
+      description:
+        `• **Favorite Anime:** ${animeName}${animeMatch ? '' : ' *(no cover found)*'}\n` +
+        `• **Favorite Character:** ${charName}${charMatch ? '' : ' *(no image found)*'}\n\n` +
+        `Click **Confirm** to save both to your LF Card.`,
+      imageUrl: charImage || animeImage || null,
+      components: [row]
+    }));
+    return true;
+  }
+
+  return false;
+}
+
+async function handleLfSelect(interaction, db) {
+  if (interaction.customId !== 'lf_select_bestie') return false;
+  const userId = interaction.user.id;
+  const selectedId = interaction.values?.[0];
+
+  if (!selectedId || selectedId === userId) {
+    await interaction.reply(buildContainer({ description: 'Please choose someone else as your Bestie.', ephemeral: true }));
+    return true;
+  }
+
+  const target = interaction.guild?.members.cache.get(selectedId) || await interaction.guild?.members.fetch(selectedId).catch(() => null);
+  if (target?.user?.bot) {
+    await interaction.reply(buildContainer({ description: 'You cannot select a bot as your Bestie.', ephemeral: true }));
+    return true;
+  }
+
+  const profile = await getLfProfile(userId, db);
+  profile.bestieId = selectedId;
+  await saveLfProfile(userId, profile, db);
 
   await interaction.update(buildContainer({
-    title: 'Saved to LF Card',
-    description: `Set favorite ${pending.type === 'anime' ? 'anime' : 'character'} to **${pending.name}**.`,
-    footer: 'AniPedia Lifestyle Card'
+    title: 'Bestie Updated',
+    description: `Your LF Card Bestie is now <@${selectedId}>.`
   }));
   return true;
 }
@@ -846,6 +1171,9 @@ async function handleLfButton(interaction, db) {
 module.exports = {
   handleLfCommand,
   handleLfButton,
+  handleLfModal,
+  handleLfSelect,
   LF_TEST_MODE,
-  LF_SETUP_CHANNEL_ID
+  LF_SETUP_CHANNEL_ID,
+  PAY_TO_WIN_CHANNEL_ID
 };

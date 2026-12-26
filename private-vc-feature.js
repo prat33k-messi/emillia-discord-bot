@@ -17,8 +17,8 @@ const MASTER_USER_ID = '1013822181379162142';
 const PRIVATE_VC_CATEGORY_ID = '1517882822126338049';
 const NITRO_VC_HUB_ID = '1579390305147555851';
 
-// Testing Mode: true = ONLY Master (1013822181379162142) can use <privatevc
-let PRIVATE_VC_TEST_MODE = true;
+// Live for all Nitro / Server Boosters
+let PRIVATE_VC_TEST_MODE = false;
 
 // Map<channelId, { ownerId, guildId, mode: 'private'|'public', hidden: boolean, muteAll: boolean, status: string, permittedIds: string[], blockedIds: string[], ownerLeaveTimer: any }>
 const activePrivateVcs = new Map();
