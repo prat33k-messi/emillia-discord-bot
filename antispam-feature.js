@@ -46,12 +46,12 @@ async function handleAntiSpam(message, helpers = {}) {
   let isSpam = false;
   let reason = '';
 
-  // Rule A: Big text exceeding 6 lines
+  // Rule A: Big text exceeding 8 lines OR long wall-of-text (> 650 characters)
   const lines = content.split(/\r\n|\r|\n/);
   const nonEmptyLines = lines.filter(l => l.trim().length > 0);
-  if (nonEmptyLines.length > 8) {
+  if (nonEmptyLines.length > 8 || content.trim().length > 650) {
     isSpam = true;
-    reason = 'exceeding 6 lines';
+    reason = nonEmptyLines.length > 8 ? 'exceeding 8 lines' : 'wall of text (over 650 characters)';
   }
 
   // Rule B: Ping multiple people (more than 5 mentions)
