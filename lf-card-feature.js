@@ -262,67 +262,47 @@ async function generateLfCard(member, profile, guild, db) {
   const ctx = canvas.getContext('2d');
 
   const isFemale = profile.theme === 'female' || profile.theme === 'pink';
-  const neonColor = isFemale ? '#ff4da6' : '#ff2a4b';
-  const glowColor = isFemale ? 'rgba(255, 77, 166, 0.35)' : 'rgba(255, 42, 75, 0.35)';
-  const tintBg = isFemale ? 'rgba(255, 77, 166, 0.10)' : 'rgba(255, 42, 75, 0.10)';
+  const neonColor = isFemale ? '#ff5ca8' : '#ff2e4c';
+  const sideTint = isFemale ? '#220b18' : '#22090e';
+  const lineTint = isFemale ? 'rgba(255, 92, 168, 0.32)' : 'rgba(255, 46, 76, 0.32)';
 
-  // Try loading custom PNG template from assets/lf/male.png or female.png
-  const fileKey = isFemale ? 'female' : 'male';
-  const customPaths = [
-    path.join(__dirname, 'assets', 'lf', `${fileKey}.png`),
-    path.join(__dirname, 'assets', 'lf', `${fileKey}.jpg`)
-  ];
-  let bgImg = null;
-  for (const p of customPaths) {
-    if (fs.existsSync(p)) {
-      try { bgImg = await loadImage(p); break; } catch (e) {}
-    }
-  }
+  // 1. Sleek dark rounded card + curved left accent panel (matching reference design)
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(0, 0, width, height, 26);
+  ctx.clip();
 
-  if (bgImg) {
-    ctx.drawImage(bgImg, 0, 0, width, height);
-  } else {
-    // Procedural Christmas Falling-Snow Neon Frame matching user's template
-    ctx.fillStyle = '#09090d';
-    ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = '#0b090e';
+  ctx.fillRect(0, 0, width, height);
 
-    // Bottom festive glow
-    const grad = ctx.createLinearGradient(0, height * 0.55, 0, height);
-    grad.addColorStop(0, 'rgba(0,0,0,0)');
-    grad.addColorStop(1, tintBg);
-    ctx.fillStyle = grad;
-    ctx.fillRect(24, 24, width - 48, height - 48);
+  // Curved left accent region
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(255, 0);
+  ctx.quadraticCurveTo(435, height / 2, 255, height);
+  ctx.lineTo(0, height);
+  ctx.closePath();
+  const sideGrad = ctx.createLinearGradient(0, 0, 360, height);
+  sideGrad.addColorStop(0, sideTint);
+  sideGrad.addColorStop(1, '#12080c');
+  ctx.fillStyle = sideGrad;
+  ctx.fill();
 
-    // Falling snow particles & snowflakes (deterministic pattern)
-    for (let i = 0; i < 65; i++) {
-      const sx = ((i * 173 + 31) % (width - 40)) + 20;
-      const sy = ((i * 97 + 19) % (height - 40)) + 20;
-      const sr = (i % 3) + 1.5;
-      ctx.fillStyle = i % 5 === 0 ? neonColor : '#ffffff';
-      ctx.globalAlpha = 0.25 + (i % 5) * 0.12;
-      ctx.beginPath();
-      ctx.arc(sx, sy, sr, 0, Math.PI * 2);
-      ctx.fill();
-      if (i % 8 === 0) drawSnowflake(ctx, sx + 12, sy - 8, 7, '#ffd6dc', 0.45);
-    }
-    ctx.globalAlpha = 1;
+  // Crisp curved divider line
+  ctx.beginPath();
+  ctx.moveTo(255, 0);
+  ctx.quadraticCurveTo(435, height / 2, 255, height);
+  ctx.strokeStyle = neonColor;
+  ctx.lineWidth = 1.6;
+  ctx.globalAlpha = 0.65;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.restore();
 
-    // Outer neon border
-    ctx.save();
-    ctx.strokeStyle = neonColor;
-    ctx.lineWidth = 3.5;
-    ctx.shadowColor = neonColor;
-    ctx.shadowBlur = 18;
-    ctx.beginPath();
-    ctx.roundRect(22, 22, width - 44, height - 44, 22);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Top-Right Circular Profile Photo inside glowing ring
-  const avX = 855;
-  const avY = 148;
-  const avR = 82;
+  // 2. Left Panel: Large Circular Avatar + Glowing Ring
+  const avX = 185;
+  const avY = 266;
+  const avR = 132;
 
   ctx.save();
   ctx.beginPath();
@@ -333,7 +313,7 @@ async function generateLfCard(member, profile, guild, db) {
     const avImg = await loadImage(avUrl);
     ctx.drawImage(avImg, avX - avR, avY - avR, avR * 2, avR * 2);
   } catch (e) {
-    ctx.fillStyle = '#18181f';
+    ctx.fillStyle = '#1f2128';
     ctx.fill();
   }
   ctx.restore();
@@ -342,17 +322,48 @@ async function generateLfCard(member, profile, guild, db) {
   ctx.beginPath();
   ctx.arc(avX, avY, avR, 0, Math.PI * 2);
   ctx.strokeStyle = neonColor;
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 4.5;
   ctx.shadowColor = neonColor;
-  ctx.shadowBlur = 16;
+  ctx.shadowBlur = 22;
   ctx.stroke();
   ctx.restore();
 
   // Fetch live stats: Level, Highest Role, Aura, IQ
   const levelData = await getUserLevelData(member.id, member.user.username, db);
-  await loadUserFixedStats(db, member.id);
-  const auraVal = fixedAuraCache.get(member.id);
-  const iqVal = fixedIqCache.get(member.id);
+  const stats = await loadUserFixedStats(db, member.id);
+  const rawAura = stats?.fixedAura ?? fixedAuraCache.get(member.id) ?? stats?.lastAura;
+  const cachedIq = fixedIqCache.get(member.id);
+  const rawIq = stats?.fixedIq?.score ?? (cachedIq && typeof cachedIq === 'object' ? cachedIq.score : cachedIq) ?? stats?.lastIq;
+
+  // Overlapping Level Badge Circle (bottom-right of avatar)
+  const lvlBadgeX = 286;
+  const lvlBadgeY = 392;
+  const lvlBadgeR = 44;
+  ctx.save();
+  ctx.fillStyle = neonColor;
+  ctx.shadowColor = neonColor;
+  ctx.shadowBlur = 14;
+  ctx.beginPath();
+  ctx.arc(lvlBadgeX, lvlBadgeY, lvlBadgeR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#0b090e';
+  ctx.font = `bold 15px ${CARD_FONT}`;
+  ctx.fillText('Level', lvlBadgeX, lvlBadgeY - 8);
+  ctx.font = `bold 32px ${CARD_FONT}`;
+  ctx.fillText(`${levelData.level || 1}`, lvlBadgeX, lvlBadgeY + 24);
+
+  // Bottom-left watermark
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#9ca3af';
+  ctx.font = `14px ${CARD_FONT}`;
+  ctx.fillText('AniPedia Lifestyle Card', 44, height - 28);
+
+  // 3. Right Panel Content
+  const rx = 418;
+  const rightEdge = width - 48;
 
   const highestRole = member.roles?.highest && member.roles.highest.id !== guild.id
     ? member.roles.highest.name
@@ -361,252 +372,181 @@ async function generateLfCard(member, profile, guild, db) {
     ? member.roles.highest.hexColor
     : neonColor;
 
-  const leftX = 62;
-
-  // Name & Handle
+  // Display Name & @username
   const displayNameText = (profile.name || member.displayName).slice(0, 20);
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffffff';
-  ctx.font = `bold 36px ${CARD_FONT}`;
-  ctx.fillText(displayNameText, leftX, 92);
-  const nameWidth = ctx.measureText(displayNameText).width;
+  ctx.font = `bold 50px ${CARD_FONT}`;
+  ctx.fillText(displayNameText, rx, 96);
 
   ctx.fillStyle = '#9ca3af';
   ctx.font = `18px ${CARD_FONT}`;
-  const handleText = `@${member.user.username}`;
-  ctx.fillText(handleText, leftX, 118);
-  const handleWidth = ctx.measureText(handleText).width;
+  ctx.fillText(`@${member.user.username}`, rx, 126);
 
-  // Joined, Bday, DMs, Region in a clean 2x2 grid to the right of Name (left of PFP)
+  // Sub-row: HighestRole • Aura • IQ
+  ctx.font = `bold 17px ${CARD_FONT}`;
+  ctx.fillStyle = roleColor;
+  const roleStr = highestRole.slice(0, 22);
+  ctx.fillText(roleStr, rx, 160);
+  const roleW = ctx.measureText(roleStr).width;
+
+  const auraText = `Aura: ${typeof rawAura === 'number' ? `${rawAura}%` : 'Unrolled'}`;
+  const iqText = `IQ: ${typeof rawIq === 'number' ? `${rawIq}%` : 'Unrolled'}`;
+  ctx.fillStyle = '#e5e7eb';
+  const auraStartX = rx + roleW + 24;
+  ctx.fillText(auraText, auraStartX, 160);
+  const auraW = ctx.measureText(auraText).width;
+  ctx.fillText(iqText, auraStartX + auraW + 24, 160);
+
+  // 2-Column Bio & Special Info
+  ctx.fillStyle = neonColor;
+  ctx.font = `14px ${CARD_FONT}`;
+  ctx.fillText('Bio', rx, 208);
+  ctx.fillText('Special info', 700, 208);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `bold 19px ${CARD_FONT}`;
+  drawWrappedText(ctx, profile.bio || 'Not Set', rx, 236, 260, 24, 2);
+  drawWrappedText(ctx, (profile.specialInfo || '').trim() || 'Not Set', 700, 236, 280, 24, 2);
+
+  // Divider 1
+  ctx.strokeStyle = lineTint;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(rx, 276);
+  ctx.lineTo(rightEdge, 276);
+  ctx.stroke();
+
+  // 4-Column Metadata Row (Joined | Birthday | Region | DMs)
   const joinedStr = member.joinedAt
     ? member.joinedAt.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })
     : 'Unknown';
-  const col1X = Math.max(340, leftX + Math.max(nameWidth, handleWidth) + 34);
-  const col2X = Math.min(590, col1X + 190);
 
-  const drawMetaItem = (mx, my, lbl, val) => {
-    ctx.textAlign = 'left';
-    ctx.font = `bold 15px ${CARD_FONT}`;
-    ctx.fillStyle = neonColor;
-    ctx.fillText(lbl, mx, my);
-    const lw = ctx.measureText(`${lbl} `).width;
-    ctx.font = `15px ${CARD_FONT}`;
-    ctx.fillStyle = '#d1d5db';
-    ctx.fillText(val, mx + lw, my);
-  };
+  const metaCols = [
+    { x: rx, lbl: 'Joined', val: joinedStr },
+    { x: 618, lbl: 'Birthday', val: profile.birthday || 'Not Set' },
+    { x: 762, lbl: 'Region', val: profile.continent || 'Not Set' },
+    { x: 892, lbl: 'DMs', val: profile.dmStatus || 'Not Set' }
+  ];
 
-  drawMetaItem(col1X, 86, 'Joined:', joinedStr);
-  drawMetaItem(col2X, 86, 'Bday:', profile.birthday || 'Not Set');
-  drawMetaItem(col1X, 114, 'DMs:', profile.dmStatus || 'Not Set');
-  drawMetaItem(col2X, 114, 'Region:', profile.continent || 'Not Set');
-
-  // Highest Role + Level + Aura + IQ Pills
-  ctx.font = `bold 17px ${CARD_FONT}`;
-  const roleLabel = highestRole.slice(0, 22);
-  const roleW = Math.min(250, ctx.measureText(roleLabel).width + 26);
-  ctx.fillStyle = 'rgba(255,255,255,0.08)';
-  ctx.beginPath();
-  ctx.roundRect(leftX, 140, roleW, 32, 9);
-  ctx.fill();
-  ctx.strokeStyle = roleColor;
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  ctx.fillStyle = roleColor;
-  ctx.fillText(roleLabel, leftX + 13, 162);
-
-  const lvlLabel = `Level ${levelData.level || 1}`;
-  const lvlX = leftX + roleW + 12;
-  const lvlW = ctx.measureText(lvlLabel).width + 26;
-  ctx.fillStyle = 'rgba(255,255,255,0.08)';
-  ctx.beginPath();
-  ctx.roundRect(lvlX, 140, lvlW, 32, 9);
-  ctx.fill();
-  ctx.strokeStyle = neonColor;
-  ctx.stroke();
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText(lvlLabel, lvlX + 13, 162);
-
-  const auraLabel = `Aura: ${auraVal !== undefined ? `${auraVal}%` : 'Unrolled'}`;
-  const iqLabel = `IQ: ${iqVal !== undefined ? iqVal : 'Unrolled'}`;
-  const auraX = lvlX + lvlW + 12;
-  const auraW = ctx.measureText(auraLabel).width + 24;
-  ctx.fillStyle = 'rgba(255,255,255,0.06)';
-  ctx.beginPath();
-  ctx.roundRect(auraX, 140, auraW, 32, 9);
-  ctx.fill();
-  ctx.fillStyle = '#e5e7eb';
-  ctx.fillText(auraLabel, auraX + 12, 162);
-
-  const iqX = auraX + auraW + 10;
-  const iqW = ctx.measureText(iqLabel).width + 24;
-  ctx.fillStyle = 'rgba(255,255,255,0.06)';
-  ctx.beginPath();
-  ctx.roundRect(iqX, 140, iqW, 32, 9);
-  ctx.fill();
-  ctx.fillStyle = '#e5e7eb';
-  ctx.fillText(iqLabel, iqX + 12, 162);
-
-  // Bio Section
-  ctx.fillStyle = neonColor;
-  ctx.font = `bold 15px ${CARD_FONT}`;
-  ctx.fillText('BIO', leftX, 206);
-
-  ctx.fillStyle = '#e5e7eb';
-  ctx.font = `19px ${CARD_FONT}`;
-  drawWrappedText(ctx, profile.bio, leftX, 232, 650, 24, 2);
-
-  // Creative Special Info Badge Strip
-  const specialText = (profile.specialInfo || '').trim() || 'Not Set (use <setinfo)';
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
-  ctx.beginPath();
-  ctx.roundRect(leftX, 282, 655, 34, 9);
-  ctx.fill();
-  ctx.strokeStyle = glowColor;
-  ctx.lineWidth = 1.2;
-  ctx.stroke();
-
-  ctx.fillStyle = neonColor;
-  ctx.font = `bold 13px ${CARD_FONT}`;
-  ctx.fillText('SPECIAL INFO', leftX + 12, 304);
-  const spLabelW = ctx.measureText('SPECIAL INFO   ').width;
-  ctx.fillStyle = '#f3f4f6';
-  ctx.font = `16px ${CARD_FONT}`;
-  drawWrappedText(ctx, specialText, leftX + 12 + spLabelW, 304, 655 - spLabelW - 24, 20, 1);
-
-  // Favorite Anime & Character Boxes (with AniList / Custom small thumbnails)
-  const boxY = 336;
-  const boxW = 435;
-  const boxH = 104;
-
-  const drawFavBox = async (bx, label, itemName, imgUrl) => {
-    ctx.fillStyle = 'rgba(17, 18, 24, 0.85)';
-    ctx.beginPath();
-    ctx.roundRect(bx, boxY, boxW, boxH, 14);
-    ctx.fill();
-    ctx.strokeStyle = glowColor;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    const thumbX = bx + 14;
-    const thumbY = boxY + 14;
-    const thumbW = 64;
-    const thumbH = 84;
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(thumbX, thumbY, thumbW, thumbH, 8);
-    ctx.clip();
-    if (imgUrl) {
-      try {
-        const img = await loadImage(imgUrl);
-        ctx.drawImage(img, thumbX, thumbY, thumbW, thumbH);
-      } catch (e) {
-        ctx.fillStyle = '#1f2937';
-        ctx.fillRect(thumbX, thumbY, thumbW, thumbH);
-      }
-    } else {
-      ctx.fillStyle = '#1f2937';
-      ctx.fillRect(thumbX, thumbY, thumbW, thumbH);
-    }
-    ctx.restore();
-
+  for (const col of metaCols) {
     ctx.textAlign = 'left';
     ctx.fillStyle = neonColor;
-    ctx.font = `bold 14px ${CARD_FONT}`;
-    ctx.fillText(label, bx + 94, boxY + 38);
-
+    ctx.font = `14px ${CARD_FONT}`;
+    ctx.fillText(col.lbl, col.x, 308);
     ctx.fillStyle = '#ffffff';
-    ctx.font = `bold 20px ${CARD_FONT}`;
-    drawWrappedText(ctx, itemName || 'Not Set', bx + 94, boxY + 68, boxW - 110, 24, 2);
-  };
+    ctx.font = `bold 18px ${CARD_FONT}`;
+    ctx.fillText(col.val.slice(0, 14), col.x, 336);
+  }
 
-  await drawFavBox(leftX, 'FAVORITE ANIME', profile.animeName, profile.animeImage);
-  await drawFavBox(leftX + boxW + 26, 'FAVORITE CHARACTER', profile.charName, profile.charImage);
+  // Divider 2
+  ctx.strokeStyle = lineTint;
+  ctx.beginPath();
+  ctx.moveTo(rx, 360);
+  ctx.lineTo(rightEdge, 360);
+  ctx.stroke();
 
-  // Bottom Bestie Section (with Bestie Profile Photo)
-  const bestieY = 486;
+  // 3 Circular Showcase Badges (Favorite Anime, Favorite Character, Bestie)
   let bestieMember = null;
   if (profile.bestieId && guild) {
     bestieMember = guild.members.cache.get(profile.bestieId) || await guild.members.fetch(profile.bestieId).catch(() => null);
   }
 
-  ctx.textAlign = 'left';
-  if (bestieMember) {
-    const bAvX = leftX + 26;
-    const bAvY = bestieY;
-    const bAvR = 24;
+  const circleItems = [
+    {
+      cx: 505,
+      lbl: 'Favorite anime',
+      val: profile.animeName || 'Not Set',
+      imgUrl: profile.animeImage || null
+    },
+    {
+      cx: 695,
+      lbl: 'Favorite character',
+      val: profile.charName || 'Not Set',
+      imgUrl: profile.charImage || null
+    },
+    {
+      cx: 885,
+      lbl: 'Bestie',
+      val: bestieMember ? `${bestieMember.displayName}` : 'Not Set',
+      imgUrl: bestieMember ? bestieMember.user.displayAvatarURL({ extension: 'png', size: 256 }) : null
+    }
+  ];
+
+  const circleY = 434;
+  const circleR = 44;
+  for (const item of circleItems) {
     ctx.save();
     ctx.beginPath();
-    ctx.arc(bAvX, bAvY, bAvR, 0, Math.PI * 2);
+    ctx.arc(item.cx, circleY, circleR, 0, Math.PI * 2);
     ctx.clip();
-    try {
-      const bUrl = bestieMember.user.displayAvatarURL({ extension: 'png', size: 128 });
-      const bImg = await loadImage(bUrl);
-      ctx.drawImage(bImg, bAvX - bAvR, bAvY - bAvR, bAvR * 2, bAvR * 2);
-    } catch (e) {
-      ctx.fillStyle = '#1f2937';
+    if (item.imgUrl) {
+      try {
+        const img = await loadImage(item.imgUrl);
+        ctx.drawImage(img, item.cx - circleR, circleY - circleR, circleR * 2, circleR * 2);
+      } catch (e) {
+        ctx.fillStyle = '#252630';
+        ctx.fill();
+      }
+    } else {
+      ctx.fillStyle = '#252630';
       ctx.fill();
     }
     ctx.restore();
+
     ctx.beginPath();
-    ctx.arc(bAvX, bAvY, bAvR, 0, Math.PI * 2);
+    ctx.arc(item.cx, circleY, circleR, 0, Math.PI * 2);
     ctx.strokeStyle = neonColor;
     ctx.lineWidth = 2;
     ctx.stroke();
 
+    ctx.textAlign = 'center';
     ctx.fillStyle = neonColor;
-    ctx.font = `bold 15px ${CARD_FONT}`;
-    ctx.fillText('BESTIE', leftX + 64, bestieY - 4);
+    ctx.font = `14px ${CARD_FONT}`;
+    ctx.fillText(item.lbl, item.cx, circleY + 68);
+
     ctx.fillStyle = '#ffffff';
-    ctx.font = `bold 20px ${CARD_FONT}`;
-    ctx.fillText(`${bestieMember.displayName} (@${bestieMember.user.username})`, leftX + 64, bestieY + 20);
-  } else {
-    ctx.fillStyle = '#9ca3af';
-    ctx.font = `18px ${CARD_FONT}`;
-    ctx.fillText('Bestie: Not Set (use <setbestie @user)', leftX, bestieY + 6);
+    ctx.font = `bold 17px ${CARD_FONT}`;
+    ctx.fillText((item.val || 'Not Set').slice(0, 18), item.cx, circleY + 92);
   }
 
+  // Verified "ANI VERIFIED" Stamp in open top-right corner
   const isVerified = member.roles?.cache?.has(VERIFIED_ROLE_ID) ||
     member.roles?.cache?.some(r => r.name.toLowerCase().includes('verified'));
 
   if (isVerified) {
-    // Official "ANI VERIFIED" tilted circular seal stamp on bottom-right
-    const stampX = width - 108;
-    const stampY = 492;
+    const stampX = width - 76;
+    const stampY = 74;
     ctx.save();
     ctx.translate(stampX, stampY);
-    ctx.rotate(-0.24);
+    ctx.rotate(-0.22);
 
     ctx.strokeStyle = neonColor;
-    ctx.fillStyle = 'rgba(17, 18, 24, 0.85)';
-    ctx.lineWidth = 2.5;
+    ctx.fillStyle = 'rgba(11, 9, 14, 0.88)';
+    ctx.lineWidth = 2.2;
     ctx.shadowColor = neonColor;
     ctx.shadowBlur = 10;
     ctx.beginPath();
-    ctx.arc(0, 0, 42, 0, Math.PI * 2);
+    ctx.arc(0, 0, 36, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
     ctx.shadowBlur = 0;
-    ctx.lineWidth = 1.2;
+    ctx.lineWidth = 1;
     ctx.setLineDash([4, 3]);
     ctx.beginPath();
-    ctx.arc(0, 0, 35, 0, Math.PI * 2);
+    ctx.arc(0, 0, 30, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#ffffff';
-    ctx.font = `bold 18px ${CARD_FONT}`;
+    ctx.font = `bold 16px ${CARD_FONT}`;
     ctx.fillText('ANI', 0, -2);
     ctx.fillStyle = neonColor;
-    ctx.font = `bold 11px ${CARD_FONT}`;
-    ctx.fillText('VERIFIED', 0, 14);
+    ctx.font = `bold 10px ${CARD_FONT}`;
+    ctx.fillText('VERIFIED', 0, 12);
     ctx.restore();
-  } else {
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#6b7280';
-    ctx.font = `15px ${CARD_FONT}`;
-    ctx.fillText('AniPedia Lifestyle Card', width - 52, bestieY + 12);
   }
 
   return { buffer: canvas.toBuffer('image/png'), ext: 'png' };

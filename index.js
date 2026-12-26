@@ -2941,6 +2941,12 @@ async function buildAuraPayload(targetMember, guild, authorId = null) {
   const payload = { embeds: [embed], files: [attachment] };
 
   if (isSelf) {
+    if (db) {
+      db.collection('user_fixed_stats').doc(targetMember.id).set({
+        lastAura: auraPercent,
+        updatedAt: new Date()
+      }, { merge: true }).catch(() => {});
+    }
     const actionRow = buildAuraActionRow(targetMember.id, auraPercent, isFixed);
     payload.components = [actionRow];
   }
@@ -3000,6 +3006,12 @@ async function buildAuraPayload(targetMember, guild, authorId = null) {
   const payload = { embeds: [embed], files: [attachment] };
 
   if (isSelf) {
+    if (db) {
+      db.collection('user_fixed_stats').doc(targetMember.id).set({
+        lastIq: score,
+        updatedAt: new Date()
+      }, { merge: true }).catch(() => {});
+    }
     const actionRow = buildIqActionRow(targetMember.id, tier.tier, score, isFixed);
     payload.components = [actionRow];
   }
@@ -3078,6 +3090,12 @@ function dummyAvatarRemove() { if (false) {
   const payload = { embeds: [embed], files: [attachment] };
 
   if (isSelf) {
+    if (db) {
+      db.collection('user_fixed_stats').doc(targetMember.id).set({
+        lastIq: score,
+        updatedAt: new Date()
+      }, { merge: true }).catch(() => {});
+    }
     const actionRow = buildIqActionRow(targetMember.id, tier.tier, score, isFixed);
     payload.components = [actionRow];
   }
@@ -3427,6 +3445,12 @@ function dummyBestieRemove() { if (false) {
   const payload = { embeds: [embed], files: [attachment] };
 
   if (isSelf) {
+    if (db) {
+      db.collection('user_fixed_stats').doc(targetMember.id).set({
+        lastIq: score,
+        updatedAt: new Date()
+      }, { merge: true }).catch(() => {});
+    }
     const actionRow = buildIqActionRow(targetMember.id, tier.tier, score, isFixed);
     payload.components = [actionRow];
   }
@@ -4075,6 +4099,12 @@ async function buildIqPayload(targetMember, guild, authorId = null) {
   const payload = { embeds: [embed], files: [attachment] };
 
   if (isSelf) {
+    if (db) {
+      db.collection('user_fixed_stats').doc(targetMember.id).set({
+        lastIq: score,
+        updatedAt: new Date()
+      }, { merge: true }).catch(() => {});
+    }
     const actionRow = buildIqActionRow(targetMember.id, tier.tier, score, isFixed);
     payload.components = [actionRow];
   }
