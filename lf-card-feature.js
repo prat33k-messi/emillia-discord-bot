@@ -347,8 +347,25 @@ async function generateLfCard(member, profile, guild, db) {
   ctx.stroke();
   ctx.restore();
 
-  // Fetch live stats: Level, Highest Role, Aura, IQ
+  // Fetch live stats: Level (check highest Level X+ role too), Highest Role, Aura, IQ
   const levelData = await getUserLevelData(member.id, member.user.username, db);
+  let roleLevelNum = 0;
+  let roleLevelDisplay = '';
+  if (member.roles?.cache) {
+    for (const r of member.roles.cache.values()) {
+      const m = (r.name || '').match(/^level\s*(\d+\+?)$/i);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n > roleLevelNum) {
+          roleLevelNum = n;
+          roleLevelDisplay = m[1];
+        }
+      }
+    }
+  }
+  const numericLevel = levelData.level || 1;
+  const displayLevel = roleLevelNum > numericLevel ? roleLevelDisplay : `${numericLevel}`;
+
   const stats = await loadUserFixedStats(db, member.id);
   const rawAura = stats?.fixedAura ?? fixedAuraCache.get(member.id) ?? stats?.lastAura;
   const cachedIq = fixedIqCache.get(member.id);
@@ -371,8 +388,8 @@ async function generateLfCard(member, profile, guild, db) {
   ctx.fillStyle = '#0b090e';
   ctx.font = `bold 15px ${CARD_FONT}`;
   ctx.fillText('Level', lvlBadgeX, lvlBadgeY - 8);
-  ctx.font = `bold 32px ${CARD_FONT}`;
-  ctx.fillText(`${levelData.level || 1}`, lvlBadgeX, lvlBadgeY + 24);
+  ctx.font = `bold ${displayLevel.length >= 3 ? 28 : 32}px ${CARD_FONT}`;
+  ctx.fillText(displayLevel, lvlBadgeX, lvlBadgeY + 24);
 
   // Bottom-left watermark
   ctx.textAlign = 'left';
@@ -534,19 +551,19 @@ async function generateLfCard(member, profile, guild, db) {
     member.roles?.cache?.some(r => r.name.toLowerCase().includes('verified'));
 
   if (isVerified) {
-    const stampX = width - 76;
-    const stampY = 74;
+    const stampX = width - 56;
+    const stampY = height - 52;
     ctx.save();
     ctx.translate(stampX, stampY);
     ctx.rotate(-0.22);
 
     ctx.strokeStyle = neonColor;
-    ctx.fillStyle = 'rgba(11, 9, 14, 0.88)';
+    ctx.fillStyle = 'rgba(11, 9, 14, 0.90)';
     ctx.lineWidth = 2.2;
     ctx.shadowColor = neonColor;
     ctx.shadowBlur = 10;
     ctx.beginPath();
-    ctx.arc(0, 0, 36, 0, Math.PI * 2);
+    ctx.arc(0, 0, 32, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
@@ -554,17 +571,17 @@ async function generateLfCard(member, profile, guild, db) {
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 3]);
     ctx.beginPath();
-    ctx.arc(0, 0, 30, 0, Math.PI * 2);
+    ctx.arc(0, 0, 26, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
 
     ctx.textAlign = 'center';
     ctx.fillStyle = '#ffffff';
-    ctx.font = `bold 16px ${CARD_FONT}`;
+    ctx.font = `bold 14px ${CARD_FONT}`;
     ctx.fillText('ANI', 0, -2);
     ctx.fillStyle = neonColor;
-    ctx.font = `bold 10px ${CARD_FONT}`;
-    ctx.fillText('VERIFIED', 0, 12);
+    ctx.font = `bold 9px ${CARD_FONT}`;
+    ctx.fillText('VERIFIED', 0, 11);
     ctx.restore();
   }
 
