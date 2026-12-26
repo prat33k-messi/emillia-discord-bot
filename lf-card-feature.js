@@ -21,7 +21,6 @@ const { loadUserFixedStats, fixedAuraCache, fixedIqCache } = require('./fixed-st
 
 const MASTER_USER_ID = '1013822181379162142';
 const LF_SETUP_CHANNEL_ID = '1555229239727493150';
-const VERIFIED_ROLE_ID = '1572669219596804186';
 
 // Test Mode: true = only Master (1013822181379162142) can use LF Card commands
 let LF_TEST_MODE = true;
@@ -29,6 +28,7 @@ let LF_TEST_MODE = true;
 const CARD_FONT = 'DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
 const lfCache = new Map();
 const pendingSelections = new Map();
+const lfViewCooldowns = new Map();
 
 function buildContainer({ title, description, footer, imageUrl = null, components = [], ephemeral = false }) {
   const container = new ContainerBuilder();
@@ -142,7 +142,8 @@ async function getLfProfile(userId, db = null) {
     birthday: '',
     dmStatus: '',
     continent: '',
-    specialInfo: ''
+    specialInfo: '',
+    views: 0
   };
   if (db) {
     try {
@@ -391,11 +392,11 @@ async function generateLfCard(member, profile, guild, db) {
   ctx.font = `bold ${displayLevel.length >= 3 ? 28 : 32}px ${CARD_FONT}`;
   ctx.fillText(displayLevel, lvlBadgeX, lvlBadgeY + 24);
 
-  // Bottom-left watermark
+  // Bottom-left watermark + Profile Views Counter
   ctx.textAlign = 'left';
   ctx.fillStyle = '#9ca3af';
   ctx.font = `14px ${CARD_FONT}`;
-  ctx.fillText('AniPedia Lifestyle Card', 44, height - 28);
+  ctx.fillText(`AniPedia Lifestyle Card  •  Views: ${(profile.views || 0).toLocaleString()}`, 44, height - 28);
 
   // 3. Right Panel Content
   const rx = 418;
@@ -544,45 +545,6 @@ async function generateLfCard(member, profile, guild, db) {
     ctx.fillStyle = '#ffffff';
     ctx.font = `bold 17px ${CARD_FONT}`;
     ctx.fillText((item.val || 'Not Set').slice(0, 18), item.cx, circleY + 92);
-  }
-
-  // Verified "ANI VERIFIED" Stamp in open top-right corner
-  const isVerified = member.roles?.cache?.has(VERIFIED_ROLE_ID) ||
-    member.roles?.cache?.some(r => r.name.toLowerCase().includes('verified'));
-
-  if (isVerified) {
-    const stampX = width - 56;
-    const stampY = height - 52;
-    ctx.save();
-    ctx.translate(stampX, stampY);
-    ctx.rotate(-0.22);
-
-    ctx.strokeStyle = neonColor;
-    ctx.fillStyle = 'rgba(11, 9, 14, 0.90)';
-    ctx.lineWidth = 2.2;
-    ctx.shadowColor = neonColor;
-    ctx.shadowBlur = 10;
-    ctx.beginPath();
-    ctx.arc(0, 0, 32, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.shadowBlur = 0;
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 3]);
-    ctx.beginPath();
-    ctx.arc(0, 0, 26, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffffff';
-    ctx.font = `bold 14px ${CARD_FONT}`;
-    ctx.fillText('ANI', 0, -2);
-    ctx.fillStyle = neonColor;
-    ctx.font = `bold 9px ${CARD_FONT}`;
-    ctx.fillText('VERIFIED', 0, 11);
-    ctx.restore();
   }
 
   return { buffer: canvas.toBuffer('image/png'), ext: 'png' };
@@ -817,6 +779,17 @@ async function handleLfCommand(message, client, db, sendContainer) {
         : `<@${targetMember.id}> has not created their LF card yet. They can create it at <#${LF_SETUP_CHANNEL_ID}>.`;
       await sendContainer(message, msgText);
       return true;
+    }
+
+    // Increment Profile Views Counter when another member views <lf @user (10m cooldown per viewer)
+    if (authorId !== targetMember.id) {
+      const viewKey = `${authorId}_${targetMember.id}`;
+      const lastView = lfViewCooldowns.get(viewKey) || 0;
+      if (Date.now() - lastView >= 10 * 60 * 1000) {
+        lfViewCooldowns.set(viewKey, Date.now());
+        targetProfile.views = (targetProfile.views || 0) + 1;
+        await saveLfProfile(targetMember.id, targetProfile, db);
+      }
     }
 
     if (message.channel.sendTyping) message.channel.sendTyping().catch(() => {});
