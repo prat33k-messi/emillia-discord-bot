@@ -5893,7 +5893,7 @@ client.on('messageCreate', async (message) => {
     'inviteinfo', 'checkinvites', 'revokeinvites', 'deleteinvites',
     'alt', 'alts', 'ip', 'verification', 'enforceverify', 'auditverify', 'verifyaudit', 'checkverify',
     'unverified', 'unverifiedkick', 'blacklist', 'badwords', 'reset', 'adminhelp',
-    'afk', 'afks'
+    'afk', 'afks', 'lf'
   ]);
   if (startsWithPrefix && message.channel.id === RESTRICTED_GENERAL_CHANNEL_ID && !MODERATION_COMMANDS.has(firstCmdWord)) {
     if (!(await enforceAikoChannel(message, message.author.id))) return;
