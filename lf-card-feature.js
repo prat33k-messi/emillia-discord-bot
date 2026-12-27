@@ -610,13 +610,42 @@ async function handleLfCommand(message, client, db, sendContainer) {
   const lfCmds = new Set([
     'setuplf', 'setname', 'setbio', 'setanime', 'setchar', 'setcharacter',
     'setbestie', 'setbday', 'setbirthday', 'setdm', 'setcontinent', 'setregion',
-    'setinfo', 'setspecial', 'setgender', 'settheme', 'setcardbg', 'lfcardbg', 'lf'
+    'setinfo', 'setspecial', 'setgender', 'settheme', 'setcardbg', 'lfcardbg', 'lf',
+    'boosterperks', 'serverboosterperks', 'boosterperk'
   ]);
   if (!lfCmds.has(cmd)) return false;
 
   const authorId = message.author.id;
   if (LF_TEST_MODE && authorId !== MASTER_USER_ID) {
     await sendContainer(message, 'Sorry, the Lifestyle Card is currently in private testing.');
+    return true;
+  }
+
+  if (cmd === 'boosterperks' || cmd === 'serverboosterperks' || cmd === 'boosterperk') {
+    const isAdmin = authorId === MASTER_USER_ID || message.member?.permissions?.has(PermissionFlagsBits.Administrator);
+    if (!isAdmin) {
+      await sendContainer(message, 'Only administrators can post the Server Booster Perks panel.');
+      return true;
+    }
+    await message.delete().catch(() => {});
+    await sendContainer(message.channel, {
+      description:
+        `## AniPedia Server Booster Perks\n` +
+        `> *Boost the server to unlock exclusive custom features across AniPedia.*\n\n` +
+        `**1. Private Nitro Voice Channels**\n` +
+        `• Create your own VC with \`<privatevc\` or by joining <#1579390305147555851>\n` +
+        `• Manage everything via \`<buttonvc\` (Public/Private mode, Join Requests, Mute All, Rename, Limit, Status, Permit/Kick, Transfer)\n` +
+        `• VC text chat is visible only to members inside the VC\n` +
+        `• Auto-deletes 10 seconds after the owner leaves\n\n` +
+        `**2. Custom LF Card Background**\n` +
+        `• Set up your card in <#1586459263843438632>\n` +
+        `• Attach any image with \`<setcardbg\` or \`<lfcardbg\` in <#1583435845552181378>\n` +
+        `• Reset to the default Red/Pink theme anytime with \`<setcardbg reset\`\n\n` +
+        `**3. Exclusive Booster Status**\n` +
+        `• **Server Booster** role & distinct profile presence\n` +
+        `• Priority access to upcoming custom Avatar, IQ & Aura card designs`,
+      footer: 'AniPedia • Server Booster Perks'
+    });
     return true;
   }
 
