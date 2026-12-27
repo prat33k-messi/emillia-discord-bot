@@ -676,7 +676,17 @@ async function handleLfCommand(message, client, db, sendContainer) {
       await sendContainer(message, `Usage: Attach an image with \`<${cmd}\` (or type \`<${cmd} reset\` to remove).`);
       return true;
     }
-    profile.customBg = attached.url;
+    try {
+      const bgImg = await loadImage(attached.url);
+      const bgCanvas = createCanvas(1024, 576);
+      const bgCtx = bgCanvas.getContext('2d');
+      bgCtx.drawImage(bgImg, 0, 0, 1024, 576);
+      const bgBuf = bgCanvas.toBuffer('image/jpeg', 85);
+      profile.customBg = `data:image/jpeg;base64,${bgBuf.toString('base64')}`;
+    } catch (err) {
+      console.error('Custom BG encode error:', err?.message || err);
+      profile.customBg = attached.url;
+    }
     await saveLfProfile(authorId, profile, db);
     await sendContainer(message, `<@${authorId}> • Saved your custom Server Booster LF Card background. Run \`<lf\` to see it.`);
     return true;

@@ -216,9 +216,11 @@ async function createPrivateVcForMember(guild, member, customName = '', db = nul
           PermissionFlagsBits.Speak,
           PermissionFlagsBits.UseVAD,
           PermissionFlagsBits.Stream,
-          PermissionFlagsBits.SendMessages,
-          PermissionFlagsBits.ReadMessageHistory,
           PermissionFlagsBits.UseExternalEmojis
+        ],
+        deny: [
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory
         ]
       },
       {
@@ -527,9 +529,7 @@ async function handlePrivateVcButton(interaction, db = null) {
         Connect: true,
         Speak: true,
         UseVAD: true,
-        Stream: true,
-        SendMessages: true,
-        ReadMessageHistory: true
+        Stream: true
       }).catch(() => {});
 
       const reqMember = interaction.guild.members.cache.get(requesterId);
@@ -874,9 +874,7 @@ async function handlePrivateVcModal(interaction, db = null) {
         Connect: true,
         Speak: true,
         UseVAD: true,
-        Stream: true,
-        SendMessages: true,
-        ReadMessageHistory: true
+        Stream: true
       }).catch(() => {});
       await interaction.editReply(buildContainer({
         description: `<@${targetId}> has been permitted to join <#${channelId}>.`
@@ -892,7 +890,9 @@ async function handlePrivateVcModal(interaction, db = null) {
       if (!state.blockedIds.includes(targetId)) state.blockedIds.push(targetId);
       await savePrivateVcState(channelId, state, db);
       await channel.permissionOverwrites.edit(targetId, {
-        Connect: false
+        Connect: false,
+        SendMessages: null,
+        ReadMessageHistory: null
       }).catch(() => {});
 
       const memberInVc = channel.members.get(targetId);
@@ -981,6 +981,14 @@ async function handlePrivateVcVoiceStateUpdate(oldState, newState, db = null) {
           return;
         }
       }
+
+      // Grant VC text chat visibility only while inside the VC
+      if (newState.id !== state.ownerId) {
+        await newChannel.permissionOverwrites.edit(newState.id, {
+          SendMessages: true,
+          ReadMessageHistory: true
+        }).catch(() => {});
+      }
     }
   }
 
@@ -990,6 +998,14 @@ async function handlePrivateVcVoiceStateUpdate(oldState, newState, db = null) {
 
   const state = await getPrivateVcState(oldChannel.id, db);
   if (!state) return;
+
+  // Hide VC text chat again when leaving the VC
+  if (oldState.id !== state.ownerId) {
+    await oldChannel.permissionOverwrites.edit(oldState.id, {
+      SendMessages: null,
+      ReadMessageHistory: null
+    }).catch(() => {});
+  }
 
   // If the main owner left, start 10-second countdown to delete VC (no matter how many users remain)
   if (oldState.id === state.ownerId) {
