@@ -9358,8 +9358,23 @@ client.on('error', err => console.error('[Discord Client Error]', err?.message |
 client.on('shardError', err => console.error('[Discord Shard Error]', err?.message || err));
 client.on('shardDisconnect', (ev, id) => console.warn('[Discord Shard Disconnect]', id, ev?.code, ev?.reason));
 client.rest.on('rateLimited', info => console.warn('[Discord REST RateLimited]', info?.route, info?.retryAfter));
+client.on('debug', msg => {
+  if (/429|rate|limit|gateway|identify|session|ready|error|close|ws/i.test(msg)) {
+    console.log('[Discord Debug]', msg);
+  }
+});
 
 console.log('[Discord] Attempting login...');
+fetch('https://discord.com/api/v10/gateway/bot', {
+  headers: { Authorization: `Bot ${process.env.DISCORD_TOKEN}` }
+}).then(async r => {
+  console.log('[Discord Gateway Check]', r.status, 'retry-after:', r.headers.get('retry-after'));
+  if (r.status !== 200) {
+    const txt = await r.text().catch(() => '');
+    console.error('[Discord Gateway Body]', txt.slice(0, 300));
+  }
+}).catch(err => console.error('[Discord Gateway Fetch Error]', err?.message || err));
+
 client.login(process.env.DISCORD_TOKEN).catch(err => {
   console.error('[Discord Login Failed]', err?.message || err);
 });
