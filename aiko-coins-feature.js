@@ -99,12 +99,10 @@ function parsePositiveInt(raw) {
 }
 
 const SUPERVISOR_ROLE_ID = '1542798540676276224';
-const SUPERVISOR_USER_IDS = new Set(['855013222787842058']);
 
 function isSupervisorOrMaster(member) {
   if (!member) return false;
   if (member.id === MASTER_USER_ID) return true;
-  if (SUPERVISOR_USER_IDS.has(member.id)) return true;
   if (member.roles?.cache?.has(SUPERVISOR_ROLE_ID)) return true;
   if (member.roles?.cache?.some(r => r.name.toLowerCase().trim() === 'supervisor')) return true;
   return false;

@@ -869,11 +869,10 @@ const OFFICIAL_STAFF_ROLE_IDS = {
   SHOGUN: '1517887565431046267',
   COMMUNITY_ADMIN: '1517888043573317672',
   SUPERVISOR: '1542798540676276224',
-  SENIOR_MODERATOR: '',
+  SENIOR_MODERATOR: '1521217765833179378',
   MODERATOR: '1560683368172093464',
-  MODERATOR_LEGACY: '1521217765833179378'
+  MODERATOR_LEGACY: ''
 };
-const SUPERVISOR_USER_IDS = new Set(['855013222787842058']);
 
 let isCodeBlackFrozen = false;
 const protocolZeroBlacklist = new Set();
@@ -911,8 +910,7 @@ function getMemberTier(member) {
       return 4;
     }
 
-    if (SUPERVISOR_USER_IDS.has(member.id) ||
-        member.roles.cache.has(OFFICIAL_STAFF_ROLE_IDS.SUPERVISOR) ||
+    if (member.roles.cache.has(OFFICIAL_STAFF_ROLE_IDS.SUPERVISOR) ||
         member.roles.cache.some(r => r.name.toLowerCase().trim() === 'supervisor')) {
       return 3;
     }
@@ -6160,7 +6158,6 @@ client.on('messageCreate', async (message) => {
       const isStaffAuthorized = modTier >= 1 ||
         message.author.id === '1013822181379162142' ||
         message.author.id === '750056830654480510' ||
-        SUPERVISOR_USER_IDS.has(message.author.id) ||
         isWhitelistedUser(message.author) ||
         (message.member && (
           message.member.roles.cache.has('1560683368172093464') ||
