@@ -9354,4 +9354,12 @@ client.on('voiceStateUpdate', (oldState, newState) => {
   handlePrivateVcVoiceStateUpdate(oldState, newState, db);
 });
 
-client.login(process.env.DISCORD_TOKEN);
+client.on('error', err => console.error('[Discord Client Error]', err?.message || err));
+client.on('shardError', err => console.error('[Discord Shard Error]', err?.message || err));
+client.on('shardDisconnect', (ev, id) => console.warn('[Discord Shard Disconnect]', id, ev?.code, ev?.reason));
+client.rest.on('rateLimited', info => console.warn('[Discord REST RateLimited]', info?.route, info?.retryAfter));
+
+console.log('[Discord] Attempting login...');
+client.login(process.env.DISCORD_TOKEN).catch(err => {
+  console.error('[Discord Login Failed]', err?.message || err);
+});
