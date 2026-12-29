@@ -18,6 +18,23 @@ const {
   MessageFlags
 } = require('discord.js');
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
+
+async function loadImageSafe(src, timeoutMs = 4500) {
+  if (!src) return null;
+  if (typeof src !== 'string' || src.startsWith('data:')) {
+    return await loadImage(src);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(src, { signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const arr = await res.arrayBuffer();
+    return await loadImage(Buffer.from(arr));
+  } finally {
+    clearTimeout(timer);
+  }
+}
 let GIFEncoder = null;
 try { GIFEncoder = require('gif-encoder-2'); } catch (e) {}
 const { getUserLevelData } = require('./leveling-feature');
@@ -315,7 +332,7 @@ async function generateLfCard(member, profile, guild, db) {
   let hasCustomBg = false;
   if (profile.customBg) {
     try {
-      const bgImg = await loadImage(profile.customBg);
+      const bgImg = await loadImageSafe(profile.customBg);
       ctx.drawImage(bgImg, 0, 0, width, height);
       ctx.fillStyle = 'rgba(11, 9, 14, 0.58)';
       ctx.fillRect(0, 0, width, height);
@@ -379,7 +396,7 @@ async function generateLfCard(member, profile, guild, db) {
   ctx.clip();
   try {
     const avUrl = member.user.displayAvatarURL({ extension: 'png', size: 512 });
-    const avImg = await loadImage(avUrl);
+    const avImg = await loadImageSafe(avUrl);
     ctx.drawImage(avImg, avX - avR, avY - avR, avR * 2, avR * 2);
   } catch (e) {
     ctx.fillStyle = '#1f2128';
@@ -568,7 +585,7 @@ async function generateLfCard(member, profile, guild, db) {
     ctx.clip();
     if (item.imgUrl) {
       try {
-        const img = await loadImage(item.imgUrl);
+        const img = await loadImageSafe(item.imgUrl);
         ctx.drawImage(img, item.cx - circleR, circleY - circleR, circleR * 2, circleR * 2);
       } catch (e) {
         ctx.fillStyle = '#252630';
@@ -1039,16 +1056,26 @@ async function handleLfButton(interaction, db) {
   // Ephemeral Preview
   if (id === 'lf_preview') {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    const profile = await getLfProfile(userId, db);
-    if (!isLfComplete(profile)) {
+    try {
+      const profile = await getLfProfile(userId, db);
+      if (!isLfComplete(profile)) {
+        await interaction.editReply(buildContainer({
+          description: 'Please complete **Edit Profile** and **Set Anime & Char** first.'
+        }));
+        return true;
+      }
+      const fullMember = interaction.guild?.members?.cache.get(userId)
+        || await interaction.guild?.members?.fetch(userId).catch(() => null)
+        || interaction.member;
+      const { buffer, ext } = await generateLfCard(fullMember, profile, interaction.guild, db);
+      const attachment = new AttachmentBuilder(buffer, { name: `lf_preview.${ext}` });
+      await interaction.editReply({ files: [attachment] });
+    } catch (err) {
+      console.error('[LF Preview Error]', err?.message || err);
       await interaction.editReply(buildContainer({
-        description: 'Please complete **Edit Profile** and **Set Anime & Char** first.'
-      }));
-      return true;
+        description: 'Could not generate your LF Card preview right now. Please try again.'
+      })).catch(() => {});
     }
-    const { buffer, ext } = await generateLfCard(interaction.member, profile, interaction.guild, db);
-    const attachment = new AttachmentBuilder(buffer, { name: `lf_preview.${ext}` });
-    await interaction.editReply({ files: [attachment] });
     return true;
   }
 
@@ -1113,6 +1140,7 @@ async function handleLfModal(interaction, db) {
   if (!id.startsWith('lf_modal_')) return false;
 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  try {
   const userId = interaction.user.id;
   const profile = await getLfProfile(userId, db);
 
@@ -1179,6 +1207,13 @@ async function handleLfModal(interaction, db) {
   }
 
   return false;
+  } catch (err) {
+    console.error('[LF Modal Error]', err?.message || err);
+    await interaction.editReply(buildContainer({
+      description: 'Something went wrong while saving your LF Card. Please try again.'
+    })).catch(() => {});
+    return true;
+  }
 }
 
 async function handleLfSelect(interaction, db) {
