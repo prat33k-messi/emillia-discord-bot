@@ -26,6 +26,10 @@ const activePrivateVcs = new Map();
 const ownerToVcId = new Map();
 // Map<`${channelId}_${userId}`, timestamp> to prevent join-request spam
 const joinRequestCooldowns = new Map();
+// Channels we looked up that aren't private VCs, so we don't read the database on every voice event
+const normalVcIds = new Set();
+// Members server-muted by "Mute All", so they can be unmuted once they're elsewhere
+const mutedByVc = new Set();
 
 async function savePrivateVcState(channelId, state, db) {
   if (!db || !state) return;
@@ -53,10 +57,12 @@ async function deletePrivateVcState(channelId, db) {
 
 async function getPrivateVcState(channelId, db) {
   if (activePrivateVcs.has(channelId)) return activePrivateVcs.get(channelId);
-  if (!db) return null;
+  if (!db || normalVcIds.has(channelId)) return null;
   try {
     const doc = await db.collection('aiko_private_vcs').doc(channelId).get();
-    if (doc.exists) {
+    if (!doc.exists) {
+      normalVcIds.add(channelId);
+    } else {
       const data = doc.data();
       const state = {
         ...data,
@@ -212,6 +218,16 @@ function extractUserId(raw) {
   return match ? match[0] : null;
 }
 
+async function setVcMute(member, muted) {
+  // already muted by staff, so it isn't ours to undo later
+  if (muted && member.voice.serverMute) return;
+  try {
+    await member.voice.setMute(muted, 'Private VC Mute-All');
+    if (muted) mutedByVc.add(member.id);
+    else mutedByVc.delete(member.id);
+  } catch (err) {}
+}
+
 function clearOwnerLeaveTimer(state) {
   if (state && state.ownerLeaveTimer) {
     clearTimeout(state.ownerLeaveTimer);
@@ -279,6 +295,7 @@ async function createPrivateVcForMember(guild, member, customName = '', db = nul
     ownerLeaveTimer: null
   };
   activePrivateVcs.set(newVc.id, state);
+  normalVcIds.delete(newVc.id);
   ownerToVcId.set(ownerId, newVc.id);
   await savePrivateVcState(newVc.id, state, db);
 
@@ -305,6 +322,7 @@ async function createPrivateVcForMember(guild, member, customName = '', db = nul
         if (!ch) {
           activePrivateVcs.delete(newVc.id);
           ownerToVcId.delete(s.ownerId);
+          await deletePrivateVcState(newVc.id, db);
           return;
         }
         if (ch.members.has(s.ownerId)) {
@@ -313,6 +331,7 @@ async function createPrivateVcForMember(guild, member, customName = '', db = nul
         }
         activePrivateVcs.delete(newVc.id);
         ownerToVcId.delete(s.ownerId);
+        await deletePrivateVcState(newVc.id, db);
         await ch.delete('Private VC owner did not join within 30 seconds').catch(() => {});
       } catch (err) {
         console.error('[PrivateVC] Unjoined timeout delete error:', err.message);
@@ -621,6 +640,7 @@ async function handlePrivateVcButton(interaction, db = null) {
       ViewChannel: !state.hidden
     }).catch(() => {});
     await interaction.update(buildControlPanel(channelId, state));
+    await savePrivateVcState(channelId, state, db);
     return true;
   }
 
@@ -628,9 +648,10 @@ async function handlePrivateVcButton(interaction, db = null) {
     state.muteAll = !state.muteAll;
     for (const m of channel.members.values()) {
       if (m.user.bot || m.id === state.ownerId) continue;
-      await m.voice.setMute(state.muteAll, 'Private VC Mute-All toggle').catch(() => {});
+      await setVcMute(m, state.muteAll);
     }
     await interaction.update(buildControlPanel(channelId, state));
+    await savePrivateVcState(channelId, state, db);
     return true;
   }
 
@@ -660,12 +681,14 @@ async function handlePrivateVcButton(interaction, db = null) {
   }
 
   if (action === 'delete') {
+    clearOwnerLeaveTimer(state);
     activePrivateVcs.delete(channelId);
     ownerToVcId.delete(state.ownerId);
     await interaction.reply(buildContainer({
       description: 'Deleting private voice channel.',
       ephemeral: true
     })).catch(() => {});
+    await deletePrivateVcState(channelId, db);
     await channel.delete('Private VC deleted by owner').catch(() => {});
     return true;
   }
@@ -718,7 +741,7 @@ async function handlePrivateVcButton(interaction, db = null) {
             .setCustomId('target_user')
             .setLabel('User ID or @mention')
             .setStyle(TextInputStyle.Short)
-            .setMinLength(10)
+            .setMinLength(2)
             .setMaxLength(32)
             .setRequired(true)
         )
@@ -935,6 +958,9 @@ async function handlePrivateVcVoiceStateUpdate(oldState, newState, db = null) {
   const newChannel = newState?.channel || (newState?.channelId ? newState.guild?.channels.cache.get(newState.channelId) : null);
   const oldChannel = oldState?.channel || (oldState?.channelId ? oldState.guild?.channels.cache.get(oldState.channelId) : null);
 
+  // Muting, deafening and streaming fire this event too. Only joins, leaves and moves matter here.
+  if (newChannel?.id === oldChannel?.id) return;
+
   // 1. Auto-create & move when joining the Nitro VC Hub (1579390305147555851)
   if (newChannel && newChannel.id === NITRO_VC_HUB_ID && newState.member && !newState.member.user.bot) {
     const member = newState.member;
@@ -1011,6 +1037,13 @@ async function handlePrivateVcVoiceStateUpdate(oldState, newState, db = null) {
           ReadMessageHistory: true
         }).catch(() => {});
       }
+    }
+
+    // "Mute All" also covers people who join later, and ends when they move to another channel
+    if (state?.muteAll && newState.id !== state.ownerId) {
+      await setVcMute(newState.member, true);
+    } else if (mutedByVc.has(newState.id)) {
+      await setVcMute(newState.member, false);
     }
   }
 

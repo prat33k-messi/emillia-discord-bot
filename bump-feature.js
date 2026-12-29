@@ -15,6 +15,7 @@ async function saveBumpState(db, state) {
     await db.collection('server_settings').doc('bump').set({
       nextBumpTime: state.nextBumpTime,
       lastBumperId: state.lastBumperId || null,
+      remindedFor: state.remindedFor || null,
       updatedAt: new Date()
     }, { merge: true });
   } catch (err) {
@@ -41,7 +42,7 @@ function getKatanaSwordEmoji(guild, client) {
   return found ? found.toString() : '⚔️';
 }
 
-function scheduleBumpAlert(client, sendContainer, delayMs) {
+function scheduleBumpAlert(client, sendContainer, delayMs, db) {
   if (bumpTimeout) clearTimeout(bumpTimeout);
 
   bumpTimeout = setTimeout(async () => {
@@ -91,6 +92,9 @@ function scheduleBumpAlert(client, sendContainer, delayMs) {
         }).catch(() => {});
       });
 
+      // Remember it so a restart doesn't ping everyone again for the same bump
+      await saveBumpState(db, { nextBumpTime, lastBumperId, remindedFor: nextBumpTime });
+
       console.log(`[Bump System] 2-Hour Katana reminder dispatched. Pinged bumper ${lastBumperId} and Supervisor role.`);
     } catch (err) {
       console.error('[Bump System] Failed to send bump ready alert:', err);
@@ -108,18 +112,20 @@ async function initBumpFeature(client, db, sendContainer) {
     const now = Date.now();
     const remainingMs = nextBumpTime - now;
 
-    if (remainingMs <= 0) {
+    if (saved.remindedFor === nextBumpTime) {
+      console.log('[Bump System] Reminder for this bump was already sent before the restart.');
+    } else if (remainingMs <= 0) {
       console.log('[Bump System] Stored bump cooldown expired. Firing Katana reminder...');
-      scheduleBumpAlert(client, sendContainer, 3000);
+      scheduleBumpAlert(client, sendContainer, 3000, db);
     } else {
       console.log(`[Bump System] Resuming 2-hour bump timer. ${Math.round(remainingMs / 60000)} minutes remaining.`);
-      scheduleBumpAlert(client, sendContainer, remainingMs);
+      scheduleBumpAlert(client, sendContainer, remainingMs, db);
     }
   } else {
     // Initial boot seed: Calculate remaining time from Aerion's 22:13 bump
     const estimatedNextBump = Date.now() + BUMP_COOLDOWN_MS;
     nextBumpTime = estimatedNextBump;
-    scheduleBumpAlert(client, sendContainer, BUMP_COOLDOWN_MS);
+    scheduleBumpAlert(client, sendContainer, BUMP_COOLDOWN_MS, db);
   }
 }
 
@@ -153,7 +159,7 @@ async function handleBumpMessage(message, client, db, sendContainer) {
 
     console.log(`[Bump System] Successful bump detected by ${bumperUser?.tag || bumperId || 'Member'}! Setting 2-hour Katana timer.`);
     await saveBumpState(db, { nextBumpTime, lastBumperId });
-    scheduleBumpAlert(client, sendContainer, BUMP_COOLDOWN_MS);
+    scheduleBumpAlert(client, sendContainer, BUMP_COOLDOWN_MS, db);
 
     // Confirm in Katana style
     try {
@@ -193,7 +199,7 @@ async function handleBumpMessage(message, client, db, sendContainer) {
 
     console.log(`[Bump System] Cooldown message detected. Adjusting Katana timer to ${Math.round(remainingMs / 60000)} minutes.`);
     await saveBumpState(db, { nextBumpTime, lastBumperId });
-    scheduleBumpAlert(client, sendContainer, remainingMs);
+    scheduleBumpAlert(client, sendContainer, remainingMs, db);
     return true;
   }
 

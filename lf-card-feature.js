@@ -15,7 +15,8 @@ const {
   SeparatorBuilder,
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
-  MessageFlags
+  MessageFlags,
+  PermissionFlagsBits
 } = require('discord.js');
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
 

@@ -34,6 +34,7 @@ const activeBlacklist = new Set(DEFAULT_BLACKLIST_WORDS);
 const casualWarnCooldown = new Map();
 let compiledRegex = null;
 let dbRef = null;
+let listLoaded = false;
 
 function escapeRegex(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -154,6 +155,7 @@ async function initBlacklistFeature(db) {
       }).catch(() => {});
       console.log(`[Blacklist] Seeded ${activeBlacklist.size} default blacklisted words to Firestore.`);
     }
+    listLoaded = true;
   } catch (err) {
     console.error('[Blacklist] Error loading blacklist from Firestore:', err.message);
   }
@@ -238,6 +240,15 @@ async function handleBlacklistCommand(message, { getMemberTier, isWhitelistedUse
 
   const sub = (parts[1] || '').toLowerCase();
   const targetWord = parts.slice(2).join(' ').trim().toLowerCase();
+
+  // Saving before the list has loaded would replace it with the defaults
+  if (dbRef && !listLoaded && ['add', 'remove', 'delete', 'del'].includes(sub)) {
+    await initBlacklistFeature(dbRef);
+    if (!listLoaded) {
+      await sendContainer(message, `<@${message.author.id}> • The word list couldn't be loaded right now. Please try again in a moment.`).catch(() => {});
+      return true;
+    }
+  }
 
   if (sub === 'add') {
     if (!targetWord) {
