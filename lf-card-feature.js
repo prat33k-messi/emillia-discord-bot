@@ -931,7 +931,7 @@ async function handleLfCommand(message, client, db, sendContainer) {
 
     if (!isLfComplete(targetProfile)) {
       const msgText = targetMember.id === authorId
-        ? `Please create your LF card at <#${LF_SETUP_CHANNEL_ID}> using \`<setname\`, \`<setbio\`, \`<setanime\`, and \`<setchar\`.`
+        ? `Please create your LF card in <#${LF_SETUP_CHANNEL_ID}> using the **Edit Profile** and **Set Anime & Char** buttons.`
         : `<@${targetMember.id}> has not created their LF card yet. They can create it at <#${LF_SETUP_CHANNEL_ID}>.`;
       await sendContainer(message, msgText);
       return true;
@@ -970,7 +970,8 @@ async function handleLfButton(interaction, db) {
 
   // Open Profile Modal (Name, Bio, Birthday, Region, Special Info)
   if (id === 'lf_open_profile') {
-    const profile = await getLfProfile(userId, db);
+    const profile = lfCache.get(userId) || {};
+    if (!lfCache.has(userId)) getLfProfile(userId, db).catch(() => {});
     const modal = new ModalBuilder()
       .setCustomId('lf_modal_profile')
       .setTitle('Edit Your Lifestyle Card')
@@ -997,7 +998,8 @@ async function handleLfButton(interaction, db) {
 
   // Open Anime & Character Modal
   if (id === 'lf_open_anime') {
-    const profile = await getLfProfile(userId, db);
+    const profile = lfCache.get(userId) || {};
+    if (!lfCache.has(userId)) getLfProfile(userId, db).catch(() => {});
     const modal = new ModalBuilder()
       .setCustomId('lf_modal_anime')
       .setTitle('Set Favorite Anime & Character')
@@ -1029,7 +1031,8 @@ async function handleLfButton(interaction, db) {
 
   // Open DMs & Theme Buttons
   if (id === 'lf_open_prefs') {
-    const profile = await getLfProfile(userId, db);
+    const profile = lfCache.get(userId) || {};
+    if (!lfCache.has(userId)) getLfProfile(userId, db).catch(() => {});
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('lf_pref_dm_open').setLabel('DMs: Open').setStyle(profile.dmStatus === 'Open' ? ButtonStyle.Success : ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_pref_dm_closed').setLabel('DMs: Closed').setStyle(profile.dmStatus === 'Closed' ? ButtonStyle.Danger : ButtonStyle.Secondary),
