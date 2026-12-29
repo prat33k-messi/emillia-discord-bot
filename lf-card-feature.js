@@ -47,6 +47,14 @@ const PAY_TO_WIN_CHANNEL_ID = '1583435845552181378';
 // Live for all verified members
 let LF_TEST_MODE = false;
 
+const STAFF_BOOSTER_PERK_ROLE_IDS = new Set([
+  '1517887565431046267', // Shogun
+  '1517888043573317672', // Community Admin
+  '1542798540676276224', // Supervisor
+  '1521217765833179378', // Senior Moderator
+  '1560683368172093464'  // Moderator
+]);
+
 function isNitroBooster(member) {
   if (!member) return false;
   if (member.id === MASTER_USER_ID) return true;
@@ -54,8 +62,13 @@ function isNitroBooster(member) {
   if (member.roles?.cache) {
     return member.roles.cache.some(r => {
       if (r.tags?.premiumSubscriberRole) return true;
-      const n = (r.name || '').toLowerCase();
-      return n.includes('server booster') || n.includes('nitro booster') || n === 'booster';
+      if (STAFF_BOOSTER_PERK_ROLE_IDS.has(r.id)) return true;
+      const n = (r.name || '').toLowerCase().trim();
+      if (n.includes('server booster') || n.includes('nitro booster') || n === 'booster') return true;
+      if (n.includes('junior') || n.includes('jr')) return false;
+      return n === 'shogun' || n === 'community admin' || n === 'community admins' ||
+             n === 'supervisor' || n === 'senior moderator' || n === 'sr moderator' ||
+             n === 'sr. moderator' || n === 'senior mod' || n === 'moderator' || n === 'mod';
     });
   }
   return false;

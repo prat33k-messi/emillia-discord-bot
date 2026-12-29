@@ -97,6 +97,28 @@ function buildContainer({ title, description, footer, components = [], ephemeral
   return payload;
 }
 
+const STAFF_BOOSTER_PERK_ROLE_IDS = new Set([
+  '1517887565431046267', // Shogun
+  '1517888043573317672', // Community Admin
+  '1542798540676276224', // Supervisor
+  '1521217765833179378', // Senior Moderator
+  '1560683368172093464'  // Moderator
+]);
+
+function isModOrHigher(member) {
+  if (!member) return false;
+  if (member.permissions?.has(PermissionFlagsBits.Administrator)) return true;
+  if (!member.roles?.cache) return false;
+  return member.roles.cache.some(r => {
+    if (STAFF_BOOSTER_PERK_ROLE_IDS.has(r.id)) return true;
+    const n = (r.name || '').toLowerCase().trim();
+    if (n.includes('junior') || n.includes('jr')) return false;
+    return n === 'shogun' || n === 'community admin' || n === 'community admins' ||
+           n === 'supervisor' || n === 'senior moderator' || n === 'sr moderator' ||
+           n === 'sr. moderator' || n === 'senior mod' || n === 'moderator' || n === 'mod';
+  });
+}
+
 function isNitroBooster(member) {
   if (!member) return false;
   if (member.premiumSince) return true;
@@ -115,7 +137,7 @@ function canUsePrivateVc(member) {
   if (PRIVATE_VC_TEST_MODE) {
     return member.id === MASTER_USER_ID;
   }
-  return member.id === MASTER_USER_ID || isNitroBooster(member);
+  return member.id === MASTER_USER_ID || isNitroBooster(member) || isModOrHigher(member);
 }
 
 function buildControlPanel(channelId, state) {
