@@ -1197,32 +1197,39 @@ async function runLfButton(interaction, db) {
       return true;
     }
 
-    // Acknowledge first: Discord drops the click if the save takes over 3s
-    await interaction.deferUpdate();
-    if (pending.type === 'both') {
-      await saveLfProfile(pending.userId, {
-        animeName: pending.animeName,
-        animeImage: pending.animeImage,
-        charName: pending.charName,
-        charImage: pending.charImage
-      }, db);
-      pendingSelections.delete(token);
-      await interaction.editReply(buildContainer({
-        title: 'Saved to LF Card',
-        description: `Saved **${pending.animeName}** and **${pending.charName}** to your LF Card.`,
-        footer: 'AniPedia Lifestyle Card'
-      }));
-      return true;
-    }
+    lfCache.set(pending.userId, {
+      ...(lfCache.get(pending.userId) || defaultLfProfile(pending.userId)),
+      ...(pending.type === 'both'
+        ? {
+            animeName: pending.animeName,
+            animeImage: pending.animeImage,
+            charName: pending.charName,
+            charImage: pending.charImage
+          }
+        : pending.type === 'anime'
+          ? { animeName: pending.name, animeImage: pending.imageUrl }
+          : { charName: pending.name, charImage: pending.imageUrl })
+    });
+    const savePatch = pending.type === 'both'
+      ? {
+          animeName: pending.animeName,
+          animeImage: pending.animeImage,
+          charName: pending.charName,
+          charImage: pending.charImage
+        }
+      : pending.type === 'anime'
+        ? { animeName: pending.name, animeImage: pending.imageUrl }
+        : { charName: pending.name, charImage: pending.imageUrl };
+    saveLfProfile(pending.userId, savePatch, db).catch(err => console.error('[LF Confirm Save Error]', err?.message || err));
 
-    await saveLfProfile(pending.userId, pending.type === 'anime'
-      ? { animeName: pending.name, animeImage: pending.imageUrl }
-      : { charName: pending.name, charImage: pending.imageUrl }, db);
+    const savedDesc = pending.type === 'both'
+      ? `Saved **${pending.animeName}** and **${pending.charName}** to your LF Card.`
+      : `Set favorite ${pending.type === 'anime' ? 'anime' : 'character'} to **${pending.name}**.`;
     pendingSelections.delete(token);
 
-    await interaction.editReply(buildContainer({
+    await interaction.update(buildContainer({
       title: 'Saved to LF Card',
-      description: `Set favorite ${pending.type === 'anime' ? 'anime' : 'character'} to **${pending.name}**.`,
+      description: savedDesc,
       footer: 'AniPedia Lifestyle Card'
     }));
     return true;
@@ -1263,14 +1270,17 @@ async function handleLfModal(interaction, db) {
   }
 
   if (id === 'lf_modal_anime') {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const animeQuery = interaction.fields.getTextInputValue('lf_anime').trim();
     const charQuery = interaction.fields.getTextInputValue('lf_char').trim();
 
-    const [animeMatch, charMatch] = await Promise.all([
-      searchAniListAnime(animeQuery),
-      searchAniListCharacter(charQuery)
-    ]);
+    const [animeMatch, charMatch] = await withTimeout(
+      Promise.all([
+        searchAniListAnime(animeQuery),
+        searchAniListCharacter(charQuery)
+      ]),
+      1800,
+      'AniList quick search'
+    ).catch(() => [null, null]);
 
     const animeName = animeMatch?.name || animeQuery;
     const animeImage = animeMatch?.imageUrl || '';
@@ -1304,7 +1314,7 @@ async function handleLfModal(interaction, db) {
       embed.setImage(charImage || animeImage);
     }
 
-    await interaction.editReply({ embeds: [embed], components: [row] });
+    await interaction.reply({ embeds: [embed], components: [row], flags: MessageFlags.Ephemeral });
     return true;
   }
 
