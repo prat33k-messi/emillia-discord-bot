@@ -21,7 +21,7 @@ const {
 } = require('discord.js');
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
 
-async function loadImageSafe(src, timeoutMs = 4500) {
+async function loadImageSafe(src, timeoutMs = 2500) {
   if (!src) return null;
   if (typeof src !== 'string' || src.startsWith('data:')) {
     return await loadImage(src);
@@ -102,7 +102,7 @@ const LF_DB_TIMEOUT_MS = 8000;
 // Modals must be opened within 3s of the click and cannot be deferred first
 const LF_MODAL_READ_TIMEOUT_MS = 2500;
 const LF_PREVIEW_TIMEOUT_MS = 12000;
-const ANILIST_TIMEOUT_MS = 6000;
+const ANILIST_TIMEOUT_MS = 3000;
 
 // Firestore retries internally for up to 10 minutes, so never await it unbounded
 function withTimeout(promise, ms, label) {
@@ -631,21 +631,21 @@ async function generateLfCard(member, profile, guild, db) {
     }
   ];
 
+  const circleImgs = await Promise.all(
+    circleItems.map(item => (item.imgUrl ? loadImageSafe(item.imgUrl).catch(() => null) : Promise.resolve(null)))
+  );
+
   const circleY = 434;
   const circleR = 44;
-  for (const item of circleItems) {
+  for (let idx = 0; idx < circleItems.length; idx++) {
+    const item = circleItems[idx];
+    const img = circleImgs[idx];
     ctx.save();
     ctx.beginPath();
     ctx.arc(item.cx, circleY, circleR, 0, Math.PI * 2);
     ctx.clip();
-    if (item.imgUrl) {
-      try {
-        const img = await loadImageSafe(item.imgUrl);
-        ctx.drawImage(img, item.cx - circleR, circleY - circleR, circleR * 2, circleR * 2);
-      } catch (e) {
-        ctx.fillStyle = '#252630';
-        ctx.fill();
-      }
+    if (img) {
+      ctx.drawImage(img, item.cx - circleR, circleY - circleR, circleR * 2, circleR * 2);
     } else {
       ctx.fillStyle = '#252630';
       ctx.fill();
@@ -1329,28 +1329,22 @@ async function handleLfSelect(interaction, db) {
   if (interaction.customId !== 'lf_select_bestie') return false;
   const userId = interaction.user.id;
   const selectedId = interaction.values?.[0];
-  await interaction.deferUpdate();
 
   if (!selectedId || selectedId === userId) {
-    await interaction.followUp(buildContainer({ description: 'Please choose someone else as your Bestie.', ephemeral: true }));
+    await interaction.reply(buildContainer({ description: 'Please choose someone else as your Bestie.', ephemeral: true }));
     return true;
   }
 
   const target = interaction.guild?.members.cache.get(selectedId) || await interaction.guild?.members.fetch(selectedId).catch(() => null);
   if (target?.user?.bot) {
-    await interaction.followUp(buildContainer({ description: 'You cannot select a bot as your Bestie.', ephemeral: true }));
+    await interaction.reply(buildContainer({ description: 'You cannot select a bot as your Bestie.', ephemeral: true }));
     return true;
   }
 
-  try {
-    await saveLfProfile(userId, { bestieId: selectedId }, db);
-  } catch (err) {
-    console.error('[LF Bestie Error]', err?.message || err);
-    await interaction.followUp(buildContainer({ description: LF_ERROR_TEXT, ephemeral: true })).catch(() => {});
-    return true;
-  }
+  lfCache.set(userId, { ...(lfCache.get(userId) || defaultLfProfile(userId)), bestieId: selectedId });
+  saveLfProfile(userId, { bestieId: selectedId }, db).catch(err => console.error('[LF Bestie Error]', err?.message || err));
 
-  await interaction.editReply(buildContainer({
+  await interaction.update(buildContainer({
     title: 'Bestie Updated',
     description: `Your LF Card Bestie is now <@${selectedId}>.`
   }));
