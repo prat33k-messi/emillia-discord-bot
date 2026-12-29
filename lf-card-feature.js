@@ -1107,18 +1107,19 @@ async function runLfButton(interaction, db) {
 
   // Open DMs & Theme Buttons
   if (id === 'lf_open_prefs') {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    const profile = await getLfProfile(userId, db);
+    const profile = lfCache.get(userId) || {};
+    if (!lfCache.has(userId)) getLfProfile(userId, db).catch(() => {});
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('lf_pref_dm_open').setLabel('DMs: Open').setStyle(profile.dmStatus === 'Open' ? ButtonStyle.Success : ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_pref_dm_closed').setLabel('DMs: Closed').setStyle(profile.dmStatus === 'Closed' ? ButtonStyle.Danger : ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_pref_theme_male').setLabel('Male').setStyle(profile.theme !== 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_pref_theme_female').setLabel('Female').setStyle(profile.theme === 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary)
     );
-    await interaction.editReply(buildContainer({
+    await interaction.reply(buildContainer({
       title: 'DMs & Card Theme',
       description: `Current: DMs **${profile.dmStatus || 'Not Set'}** | Theme **${profile.theme === 'female' ? 'Female' : 'Male'}**`,
-      components: [row]
+      components: [row],
+      ephemeral: true
     }));
     return true;
   }
@@ -1151,7 +1152,7 @@ async function runLfButton(interaction, db) {
   if (id === 'lf_preview') {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     try {
-      const profile = await getLfProfile(userId, db);
+      const profile = await getLfProfile(userId, db, LF_MODAL_READ_TIMEOUT_MS);
       if (!isLfComplete(profile)) {
         await interaction.editReply({
           content: 'Please complete **Edit Profile** and **Set Anime & Char** first.'
@@ -1170,9 +1171,9 @@ async function runLfButton(interaction, db) {
       await interaction.editReply({ files: [attachment] });
     } catch (err) {
       console.error('[LF Preview Error]', err?.message || err);
-      await interaction.editReply(buildContainer({
-        description: 'Could not generate your LF Card preview right now. Please try again.'
-      })).catch(() => interaction.editReply({ content: 'Could not generate your LF Card preview right now. Please try again.' }).catch(() => {}));
+      await interaction.editReply({
+        content: 'Could not generate your LF Card preview right now. Please try again.'
+      }).catch(() => {});
     }
     return true;
   }
