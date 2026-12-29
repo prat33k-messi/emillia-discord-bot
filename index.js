@@ -5,7 +5,7 @@ const { initInviteTracker, trackMemberJoin, checkAndRevokeUserInvites, getInvite
 const { initMusic, handlePlayCommand, handleLockUpcoming, handleUnlockUpcoming, sendAikoMusicMenu, handleAikoMusicSelect, handleMusicButton, handleOtherMusicCommands, optimizeVoiceChannelBitrate } = require('./music-feature');
 const { initVerificationPortal } = require('./verification-portal');
 const { initLoyalTagSystem, sweepAllMembersLoyalRole } = require('./loyal-tag-feature');
-const { initArcaneFeature, recordArcaneAura, recordArcaneIq, handleArcaneLeaderboardCommand, resetArcaneAura, resetArcaneIq } = require('./arcane-feature');
+const { initArcaneFeature, recordArcaneAura, recordArcaneIq, handleArcaneLeaderboardCommand, resetArcaneAura, resetArcaneIq, AUTHORIZED_ARCANE_IDS } = require('./arcane-feature');
 const { initRelationshipFeature, handleRelationshipCommand, handleRelationshipButton } = require('./relationship-feature');
 const { initLevelingFeature, handleMessageXp, handleLevelCommand, handleRankCommand, handleXpLeaderboardCommand, handleLeaderboardButton } = require('./leveling-feature');
 const { initAikoCoinsFeature, handleMessageCoins, handleAikoCoinsCommand } = require('./aiko-coins-feature');
@@ -14,6 +14,7 @@ const { initPrivateVcFeature, handlePrivateVcCommand, handlePrivateVcButton, han
 const { handleLfCommand, handleLfButton, handleLfModal, handleLfSelect } = require('./lf-card-feature');
 const { initBumpFeature, handleBumpMessage, handleBumpCheckCommand, BUMP_CHANNEL_ID } = require('./bump-feature');
 const { initBlacklistFeature, handleBlacklistedWords, handleBlacklistCommand } = require('./blacklist-feature');
+const { isUserBanned } = require('./ban-check');
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
@@ -69,6 +70,8 @@ const client = new Client({
     GatewayIntentBits.GuildVoiceStates,
     (GatewayIntentBits.GuildModeration || GatewayIntentBits.GuildBans),
   ],
+  // members can put their own text in some replies, so never let it ping @everyone
+  allowedMentions: { parse: ['users', 'roles'], repliedUser: true },
 });
 
 client.on('error', (err) => console.error('[Discord Client Error]', err));
@@ -107,6 +110,15 @@ async function handleBanAltSweep(guild, bannedUserId, reason = 'Alt of banned me
       if (altUserId === bannedUserId) continue;
 
       try {
+        // each ban here fires guildBanAdd again, so skip accounts already done
+        if (await isUserBanned(guild, altUserId)) continue;
+
+        const altMember = await guild.members.fetch(altUserId).catch(() => null);
+        if (isWhitelistedUser(altMember || altUserId) || getMemberTier(altMember) >= 1) {
+          console.log(`[Alt Shield] Skipped staff account ${altUserId} sharing IP with ${bannedUserId}`);
+          continue;
+        }
+
         await guild.members.ban(altUserId, {
           reason: `AniPedia Alt Shield: IP match (${ip}) with banned member <@${bannedUserId}> (${bannedUserId})`,
           deleteMessageSeconds: 86400
@@ -161,10 +173,10 @@ async function handleUnbanIpClean(guild, unbannedUserId) {
     if (!ip) return;
 
     const matchingDocs = await db.collection('verified_users').where('ip', '==', ip).get();
-    const guildBans = await guild.bans.fetch().catch(() => new Map());
     let anyStillBanned = false;
     for (const doc of matchingDocs.docs) {
-      if (doc.data().userId !== unbannedUserId && guildBans.has(doc.data().userId)) {
+      const linkedId = doc.data().userId || doc.id;
+      if (linkedId !== unbannedUserId && await isUserBanned(guild, linkedId)) {
         anyStillBanned = true;
         break;
       }
@@ -380,21 +392,24 @@ async function auditVerifiedMembers(guild, dbInstance) {
   }
 
   // 1. Fetch all registered verified users with an IP from Firestore
+  // Without this list everyone looks unverified, so stop instead of guessing
+  if (!dbInstance) {
+    return { error: 'Database is offline, so IP records cannot be checked. No roles were changed.' };
+  }
   const registeredIpUsers = new Set();
-  if (dbInstance) {
-    try {
-      const snap = await dbInstance.collection('verified_users').get();
-      snap.forEach(doc => {
-        const data = doc.data();
-        if (data.ip && String(data.ip).trim().length > 0) {
-          registeredIpUsers.add(doc.id);
-          if (data.userId) registeredIpUsers.add(String(data.userId));
-        }
-      });
-      console.log(`[Audit Verify] Found ${registeredIpUsers.size} user IDs with valid IPs in Firestore.`);
-    } catch (dbErr) {
-      console.error('[Audit Verify] Error fetching verified_users from Firestore:', dbErr);
-    }
+  try {
+    const snap = await dbInstance.collection('verified_users').get();
+    snap.forEach(doc => {
+      const data = doc.data();
+      if (data.ip && String(data.ip).trim().length > 0) {
+        registeredIpUsers.add(doc.id);
+        if (data.userId) registeredIpUsers.add(String(data.userId));
+      }
+    });
+    console.log(`[Audit Verify] Found ${registeredIpUsers.size} user IDs with valid IPs in Firestore.`);
+  } catch (dbErr) {
+    console.error('[Audit Verify] Error fetching verified_users from Firestore:', dbErr);
+    return { error: 'Could not read IP records from the database. No roles were changed, please try again.' };
   }
 
   // 2. Fetch all guild members
@@ -677,7 +692,7 @@ client.once('ready', async () => {
       console.log(`Preloaded warn records for ${inMemoryWarnRecords.size} users from Firestore.`);
       const customResetRef = db.collection('server_settings').doc('custom_stats_removed_v1');
       const customResetSnap = await customResetRef.get().catch(() => null);
-      if (!customResetSnap || !customResetSnap.exists) {
+      if (customResetSnap && !customResetSnap.exists) {
         await resetFixedAura(db, '1527723712122720257').catch(() => {});
         await resetFixedIq(db, '1527723712122720257').catch(() => {});
         await resetFixedAura(db, '855013222787842058').catch(() => {});
@@ -714,23 +729,31 @@ client.once('ready', async () => {
     console.error("Error setting up slash commands on ready:", err);
   }
 
-  try {
-    for (const guild of client.guilds.cache.values()) {
-      await syncWarnedRoleChannelOverwrites(guild);
+  // Run these one by one so a failure in one doesn't stop the rest. The slow syncs go last.
+  const startupSteps = [
+    ['blacklist', () => initBlacklistFeature(db)],
+    ['invite tracker', () => initInviteTracker(client)],
+    ['bump reminder', () => initBumpFeature(client, db, sendContainer)],
+    ['music', () => initMusic(client, sendContainer)],
+    ['warn scheduler', async () => {
+      setInterval(checkExpiredWarns, 60 * 1000);
+      await checkExpiredWarns();
+    }],
+    ['warned role sync', async () => {
+      for (const guild of client.guilds.cache.values()) {
+        await syncWarnedRoleChannelOverwrites(guild);
+      }
+    }],
+    ['loyal role sync', () => sweepAllMembersLoyalRole(client)]
+  ];
+  for (const [name, run] of startupSteps) {
+    try {
+      await run();
+    } catch (err) {
+      console.error(`Startup step failed (${name}):`, err);
     }
-    await checkExpiredWarns();
-    setInterval(checkExpiredWarns, 60 * 1000);
-    console.log("Tiered warn scheduler & Warned role sync initialized.");
-    await initInviteTracker(client);
-    initMusic(client, sendContainer);
-    await sweepAllMembersLoyalRole(client);
-    await initBumpFeature(client, db, sendContainer);
-    await initBlacklistFeature(db);
-
-    console.log('[Security] Verified role enforcement active: Level 10+ auto-verification is retired.');
-  } catch (err) {
-    console.error("Error initializing warn scheduler/role sync on ready:", err);
   }
+  console.log('[Security] Verified role enforcement active: Level 10+ auto-verification is retired.');
 });
 
 client.on('guildCreate', async (guild) => {
@@ -970,6 +993,11 @@ function getMemberLevel(member) {
   return maxLevel;
 }
 
+// The bot repeats AFK reasons, so don't let them ping a role
+function cleanAfkReason(text) {
+  return (text || '').replace(/<@&\d+>/g, '@role').trim() || 'No reason specified';
+}
+
 function canUseAfk(member) {
   if (!member) return false;
 
@@ -985,24 +1013,28 @@ function canUseGif(member) {
   return isVerifiedMember(member);
 }
 
+const MAX_TIMEOUT_MS = 28 * 24 * 60 * 60 * 1000; // Discord's limit
+
+// Returns null when the text isn't a duration we understand
 function parseDuration(str) {
   if (!str) return { ms: 10 * 60 * 1000, label: "10 minutes" };
-  const match = str.match(/^(\d+)\s*(m|min|minute|h|hour|d|day|w|week)s?$/i);
-  if (!match) return { ms: 10 * 60 * 1000, label: "10 minutes" };
+  const match = str.trim().match(/^(\d+)\s*(s|sec|second|m|min|minute|h|hour|d|day|w|week)s?$/i);
+  if (!match) return null;
 
-  const val = parseInt(match[1]);
-  const unit = match[2].toLowerCase();
+  const val = parseInt(match[1], 10);
+  if (val < 1) return null;
 
-  if (unit.startsWith('m')) {
-    return { ms: val * 60 * 1000, label: `${val} minute(s)` };
-  } else if (unit.startsWith('h')) {
-    return { ms: val * 60 * 60 * 1000, label: `${val} hour(s)` };
-  } else if (unit.startsWith('d')) {
-    return { ms: val * 24 * 60 * 60 * 1000, label: `${val} day(s)` };
-  } else if (unit.startsWith('w')) {
-    return { ms: val * 7 * 24 * 60 * 60 * 1000, label: `${val} week(s)` };
-  }
-  return { ms: 10 * 60 * 1000, label: "10 minutes" };
+  const units = {
+    s: [1000, 'second(s)'],
+    m: [60 * 1000, 'minute(s)'],
+    h: [60 * 60 * 1000, 'hour(s)'],
+    d: [24 * 60 * 60 * 1000, 'day(s)'],
+    w: [7 * 24 * 60 * 60 * 1000, 'week(s)']
+  };
+  const [unitMs, unitLabel] = units[match[2][0].toLowerCase()];
+  const ms = val * unitMs;
+  if (ms > MAX_TIMEOUT_MS) return { ms: MAX_TIMEOUT_MS, label: '28 day(s)' };
+  return { ms, label: `${val} ${unitLabel}` };
 }
 
 function getReason(text, actionKeyword, targetMember) {
@@ -1177,13 +1209,26 @@ function createContainerMessage(contentOrOptions, legacyOptions = {}) {
   return payload;
 }
 
+// Edits can't change whether a message is ephemeral, so drop that flag
+function forEdit(payload) {
+  if (!payload || typeof payload.flags !== 'number') return payload;
+  return { ...payload, flags: payload.flags & ~MessageFlags.Ephemeral };
+}
+
+// Plain text reply that also works after deferReply()
+async function replyToInteraction(interaction, content) {
+  if (interaction.deferred && !interaction.replied) return interaction.editReply({ content });
+  if (interaction.replied) return interaction.followUp({ content, ephemeral: true });
+  return interaction.reply({ content, ephemeral: true });
+}
+
 async function sendContainer(target, contentOrOptions, legacyOptions = {}) {
 
   if (contentOrOptions && typeof contentOrOptions === 'object' && contentOrOptions.components && Array.isArray(contentOrOptions.components) && (contentOrOptions.components[0] instanceof ContainerBuilder || (contentOrOptions.flags && (contentOrOptions.flags & MessageFlags.IsComponentsV2)))) {
     if (typeof target === 'function') {
       return await target(contentOrOptions);
     } else if (target.reply && typeof target.reply === 'function') {
-      if (target.deferred && !target.replied) return await target.editReply(contentOrOptions);
+      if (target.deferred && !target.replied) return await target.editReply(forEdit(contentOrOptions));
       if (target.replied) return await target.followUp(contentOrOptions);
       return await target.reply(contentOrOptions);
     } else if (target.send && typeof target.send === 'function') {
@@ -1206,7 +1251,7 @@ async function sendContainer(target, contentOrOptions, legacyOptions = {}) {
     if (typeof target === 'function') {
       return await target(payload);
     } else if (target.reply && typeof target.reply === 'function') {
-      if (target.deferred && !target.replied) return await target.editReply(payload);
+      if (target.deferred && !target.replied) return await target.editReply(forEdit(payload));
       if (target.replied) return await target.followUp(payload);
       return await target.reply(payload);
     } else if (target.send && typeof target.send === 'function') {
@@ -4155,6 +4200,12 @@ async function deleteUserRecentMessages(channel, userId, count = 15) {
   return 0;
 }
 
+// Not awaited on purpose: a slow or failed log write shouldn't hold up the command
+function saveModLog(entry) {
+  if (!db) return;
+  db.collection('moderation_logs').add(entry).catch(err => console.error('Error saving moderation log:', err.message));
+}
+
 function getLogChannel(guild) {
   if (!guild || !guild.channels) return null;
   return guild.channels.cache.find(ch => ch.name === 'aiko-log') ||
@@ -4508,6 +4559,13 @@ async function applyWarnMemberRestrictions(member) {
   }
 }
 
+const WARN_RESTRICTED_PERMS = [
+  PermissionFlagsBits.AttachFiles,
+  PermissionFlagsBits.EmbedLinks,
+  PermissionFlagsBits.UseExternalEmojis,
+  PermissionFlagsBits.UseExternalStickers
+];
+
 async function removeWarnMemberRestrictions(guild, memberOrId) {
   try {
     const member = typeof memberOrId === 'string'
@@ -4525,7 +4583,19 @@ async function removeWarnMemberRestrictions(guild, memberOrId) {
 
     const userId = member ? member.id : memberOrId;
     for (const channel of guild.channels.cache.values()) {
-      if (channel.permissionOverwrites?.cache?.has(userId)) {
+      const overwrite = channel.permissionOverwrites?.cache?.get(userId);
+      if (!overwrite || !WARN_RESTRICTED_PERMS.some(flag => overwrite.deny.has(flag))) continue;
+
+      // Keep anything else set on this member, e.g. their private VC permissions
+      const hasOtherPerms = overwrite.allow.bitfield !== 0n || overwrite.deny.remove(WARN_RESTRICTED_PERMS).bitfield !== 0n;
+      if (hasOtherPerms) {
+        await channel.permissionOverwrites.edit(userId, {
+          AttachFiles: null,
+          EmbedLinks: null,
+          UseExternalEmojis: null,
+          UseExternalStickers: null
+        }, { reason: 'Warned restrictions lifted' }).catch(() => {});
+      } else {
         await channel.permissionOverwrites.delete(userId, 'Warned restrictions lifted').catch(() => {});
       }
     }
@@ -4609,6 +4679,8 @@ async function executeWarn(source, ctx, targetMember, reason) {
     return;
   }
 
+  if (ctx.defer) await ctx.defer();
+
   let previousLevel = 0;
   let originalNickname = null;
   let restrictionsActive = false;
@@ -4629,6 +4701,9 @@ async function executeWarn(source, ctx, targetMember, reason) {
       }
     } catch (err) {
       console.error("Error reading user_warn_states:", err);
+      // carrying on would restart this member at level 1
+      await replyFn({ description: `<@${user.id}> • I couldn't load <@${targetMember.id}>'s warning history, so no warning was given. Please try again in a moment.`, ephemeral: true });
+      return;
     }
   }
 
@@ -4663,6 +4738,8 @@ async function executeWarn(source, ctx, targetMember, reason) {
       await targetMember.ban({ reason: `Reached Warn Level 6: ${reason || 'No reason specified'}` });
     } catch (banErr) {
       await logErrorToEmilliaLog(guild, 'Ban User', targetMember, banErr.message);
+      await replyFn({ description: `<@${user.id}> • <@${targetMember.id}> is due for a level 6 ban, but I couldn't ban them: ${banErr.message}`, ephemeral: true });
+      return;
     }
 
     if (db) {
@@ -4679,7 +4756,7 @@ async function executeWarn(source, ctx, targetMember, reason) {
           status: 'active'
         });
 
-        await db.collection('moderation_logs').add({
+        saveModLog({
           action: 'warn',
           targetId: targetMember.id,
           targetTag: targetMember.user.tag,
@@ -4780,7 +4857,7 @@ async function executeWarn(source, ctx, targetMember, reason) {
       });
       warnDocId = warnDocRef.id;
 
-      await db.collection('moderation_logs').add({
+      saveModLog({
         action: 'warn',
         targetId: targetMember.id,
         targetTag: targetMember.user.tag,
@@ -4930,6 +5007,8 @@ async function executeClearWarnTemp(source, ctx, targetMember, reason) {
     return;
   }
 
+  if (ctx.defer) await ctx.defer();
+
   let state = null;
   if (db) {
     try {
@@ -4937,6 +5016,8 @@ async function executeClearWarnTemp(source, ctx, targetMember, reason) {
       if (sDoc.exists) state = sDoc.data();
     } catch (e) {
       console.error("Error reading state in clearwarntemp:", e);
+      await replyFn({ description: `<@${user.id}> • I couldn't load <@${targetMember.id}>'s warnings. Please try again in a moment.`, ephemeral: true });
+      return;
     }
   }
 
@@ -4989,7 +5070,7 @@ async function executeClearWarnTemp(source, ctx, targetMember, reason) {
         });
       }
 
-      await db.collection('moderation_logs').add({
+      saveModLog({
         action: 'clearwarntemp',
         targetId: targetMember.id,
         targetTag: targetMember.user.tag,
@@ -5051,6 +5132,8 @@ async function executeClearWarnPerm(source, ctx, targetMember, reason) {
     return;
   }
 
+  if (ctx.defer) await ctx.defer();
+
   await removeWarnMemberRestrictions(guild, targetMember);
 
   if (targetMember.communicationDisabledUntilTimestamp && targetMember.communicationDisabledUntilTimestamp > Date.now()) {
@@ -5109,7 +5192,7 @@ async function executeClearWarnPerm(source, ctx, targetMember, reason) {
         warnings: 0
       });
 
-      await db.collection('moderation_logs').add({
+      saveModLog({
         action: 'clearwarnperm',
         targetId: targetMember.id,
         targetTag: targetMember.user.tag,
@@ -5314,6 +5397,8 @@ async function executeJail(source, ctx, targetMember, reason) {
     return;
   }
 
+  if (ctx.defer) await ctx.defer();
+
   let jailedRole = guild.roles.cache.find(r => r.name.toLowerCase() === 'jailed');
   if (!jailedRole) {
     const fetched = await guild.roles.fetch().catch(() => null);
@@ -5376,7 +5461,7 @@ async function executeJail(source, ctx, targetMember, reason) {
           timestamp: FieldValue.serverTimestamp()
         });
 
-        await db.collection('moderation_logs').add({
+        saveModLog({
           action: 'jail',
           targetId: targetMember.id,
           targetTag: targetMember.user.tag,
@@ -5431,6 +5516,8 @@ async function executeUnjail(source, ctx, targetMember, reason) {
     return;
   }
 
+  if (ctx.defer) await ctx.defer();
+
   let jailedRole = guild.roles.cache.find(r => r.name.toLowerCase() === 'jailed');
   if (!jailedRole) {
     const fetched = await guild.roles.fetch().catch(() => null);
@@ -5468,7 +5555,7 @@ async function executeUnjail(source, ctx, targetMember, reason) {
     if (db) {
       try {
         await db.collection('jailed_users').doc(targetMember.id).delete();
-        await db.collection('moderation_logs').add({
+        saveModLog({
           action: 'unjail',
           targetId: targetMember.id,
           targetTag: targetMember.user.tag,
@@ -5520,6 +5607,33 @@ async function executeUnjail(source, ctx, targetMember, reason) {
     }
   }
 }
+
+// First word of a prefix command -> moderation action
+const MOD_ACTIONS = {
+  clearwarntemp: 'clearwarntemp',
+  tempclearwarn: 'clearwarntemp',
+  clearwarnt: 'clearwarntemp',
+  clearwarnperm: 'clearwarnperm',
+  permclearwarn: 'clearwarnperm',
+  clearwarnp: 'clearwarnperm',
+  purge: 'purge',
+  clean: 'purge',
+  untimeout: 'untimeout',
+  unmute: 'untimeout',
+  unban: 'unban',
+  unjail: 'unjail',
+  jail: 'jail',
+  warn: 'warn',
+  timeout: 'timeout',
+  mute: 'mute',
+  kick: 'kick',
+  ban: 'ban'
+};
+
+const WARN_LIST_COMMANDS = new Set([
+  'warnings', 'warns', 'leaderboard', 'top',
+  'warnsleaderboard', 'warnleaderboard', 'warningleaderboard', 'warningsleaderboard'
+]);
 
 client.on('messageCreate', async (message) => {
 
@@ -5843,8 +5957,10 @@ client.on('messageCreate', async (message) => {
 
   const trimmedContent = message.content.trim();
 
-  const isDiscordTag = /^<(?:@[!&]?|#|a?:[a-zA-Z0-9_]+:)\d+>/.test(trimmedContent);
-  const startsWithPrefix = (trimmedContent.startsWith('<') && !isDiscordTag) || trimmedContent.startsWith('-');
+  // Mentions, custom emojis, timestamps and <links> also start with "<"
+  const isDiscordTag = /^<(?:(?:@[!&]?|#|a?:[a-zA-Z0-9_]+:)\d+>|t:\d+(?::[a-zA-Z])?>|https?:)/i.test(trimmedContent);
+  // A letter has to follow the prefix, so "<3" and "- some note" aren't commands
+  const startsWithPrefix = !isDiscordTag && /^(?:<\s*|-)[a-z]/i.test(trimmedContent);
 
   if (message.reference && message.reference.messageId) {
     try {
@@ -6832,7 +6948,13 @@ client.on('messageCreate', async (message) => {
       'aura', 'auras', 'auraleaderboard', 'auralb', 'auratop', 'auraboard', 'aurareset', 'resetaura', 'auralbreset',
       'iq', 'iqleaderboard', 'iqlb', 'iqtop', 'iqboard', 'iqreset', 'resetiq', 'iqlbreset', 'bestie', 'besties', 'av', 'avatar', 'profile', 'anipedia', 'ping', 'reset', 'help', 'commands', 'adminhelp', 'level', 'setlevel', 'rank', 'xpleaderboard', 'xplb', 'xptop', 'levels'
     ];
-    const hasCommandWord = commandKeywords.some(kw => preCheckWords.includes(kw) || lowerQuery.includes(kw));
+    const isKnownCommand = commandKeywords.includes(preCheckWords[0]) ||
+      Object.hasOwn(MOD_ACTIONS, preCheckWords[0]) ||
+      lowerQuery.startsWith('afk') ||
+      ['aiko', 'about me', 'about aiko', 'about anipedia', 'what can you do'].includes(lowerQuery);
+    const hasCommandWord = startsWithPrefix
+      ? isKnownCommand
+      : commandKeywords.some(kw => lowerQuery.includes(kw));
 
     if (!hasCommandWord) {
       return;
@@ -6867,13 +6989,7 @@ client.on('messageCreate', async (message) => {
     }
 
     const earlyWords = lowerQuery.split(/\s+/);
-    const modCommandKeywords = [
-      'warn', 'unwarn', 'clearwarntemp', 'clearwarnperm',
-      'timeout', 'mute', 'untimeout', 'unmute',
-      'jail', 'unjail',
-      'kick', 'ban', 'unban', 'purge', 'clean'
-    ];
-    const isModCommand = modCommandKeywords.some(kw => earlyWords.includes(kw)) && isModerator(message.member);
+    const isModCommand = Object.hasOwn(MOD_ACTIONS, earlyWords[0]) && isModerator(message.member);
 
     const isNsfwAttempt = nsfwKeywords.some(keyword => lowerQuery.includes(keyword));
     if (isNsfwAttempt && !isWhitelistedUser(message.author) && !isModCommand) {
@@ -6955,47 +7071,15 @@ client.on('messageCreate', async (message) => {
     }
 
     const words = lowerQuery.split(/\s+/);
-    let isModAction = false;
-    let actionKeyword = null;
+    // Only the first word picks the action, so "<ban @user clean" bans and doesn't purge
+    const actionKeyword = startsWithPrefix && Object.hasOwn(MOD_ACTIONS, words[0]) ? MOD_ACTIONS[words[0]] : null;
 
-    if (startsWithPrefix) {
-      if (words.includes('clearwarntemp') || words.includes('tempclearwarn') || words.includes('clearwarnt')) {
-        isModAction = true;
-        actionKeyword = 'clearwarntemp';
-      } else if (words.includes('clearwarnperm') || words.includes('permclearwarn') || words.includes('clearwarnp')) {
-        isModAction = true;
-        actionKeyword = 'clearwarnperm';
-      } else if (words.includes('purge') || words.includes('clean')) {
-        isModAction = true;
-        actionKeyword = 'purge';
-      } else if (words.includes('untimeout') || words.includes('unmute')) {
-        isModAction = true;
-        actionKeyword = 'untimeout';
-      } else if (words.includes('unban')) {
-        isModAction = true;
-        actionKeyword = 'unban';
-      } else if (words.includes('unjail')) {
-        isModAction = true;
-        actionKeyword = 'unjail';
-      } else if (words.includes('jail')) {
-        isModAction = true;
-        actionKeyword = 'jail';
-      } else if (words.includes('warn')) {
-        isModAction = true;
-        actionKeyword = 'warn';
-      } else if (words.includes('timeout') || words.includes('mute')) {
-        isModAction = true;
-        actionKeyword = words.includes('timeout') ? 'timeout' : 'mute';
-      } else if (words.includes('kick')) {
-        isModAction = true;
-        actionKeyword = 'kick';
-      } else if (words.includes('ban')) {
-        isModAction = true;
-        actionKeyword = 'ban';
-      }
+    if (startsWithPrefix && words[0] === 'unwarn') {
+      await sendContainer(message, `<@${message.author.id}> • Use \`<clearwarntemp @user\` to lift the restrictions or \`<clearwarnperm @user\` to reset all warnings.`);
+      return;
     }
 
-    if (isModAction) {
+    if (actionKeyword) {
       const modTier = getMemberTier(message.member);
 
       if (modTier === 0) {
@@ -7029,9 +7113,11 @@ client.on('messageCreate', async (message) => {
       }
 
       let targetMember = message.mentions.members.filter(m => m.id !== client.user.id).first();
-      if (!targetMember && (actionKeyword === 'jail' || actionKeyword === 'unjail' || actionKeyword === 'kick' || actionKeyword === 'ban' || actionKeyword === 'warn' || actionKeyword === 'timeout' || actionKeyword === 'mute')) {
+      let targetId = targetMember?.id || null;
+      if (!targetMember && actionKeyword !== 'unban') {
         const idMatch = cleanQuery.match(/\b\d{17,19}\b/);
         if (idMatch) {
+          targetId = idMatch[0];
           targetMember = message.guild.members.cache.get(idMatch[0]) || await message.guild.members.fetch(idMatch[0]).catch(() => null);
         }
       }
@@ -7096,12 +7182,13 @@ client.on('messageCreate', async (message) => {
         const purgeAmount = parseInt(numMatch[1], 10);
 
         try {
-          const fetchLimit = Math.min(100, purgeAmount + 10);
+          // Filter by ID, since the member may have left. Look further back too, or we'd miss most of their messages.
+          const fetchLimit = targetId ? 100 : Math.min(100, purgeAmount + 10);
           const fetched = await message.channel.messages.fetch({ limit: fetchLimit });
 
           let messagesToDelete;
-          if (targetMember) {
-            messagesToDelete = fetched.filter(m => m.author.id === targetMember.id && m.id !== message.id);
+          if (targetId) {
+            messagesToDelete = fetched.filter(m => m.author.id === targetId && m.id !== message.id);
           } else {
             messagesToDelete = fetched.filter(m => m.id !== message.id);
           }
@@ -7124,8 +7211,8 @@ client.on('messageCreate', async (message) => {
           const { verify, dot } = await getModEmojis(message.guild);
           let purgeDesc = `${toSmallCaps('Messages Purged')} • \`${deletedCount} message(s)\`\n` +
             `${toSmallCaps('By')} • <@${message.author.id}>`;
-          if (targetMember) {
-            purgeDesc += `\n${toSmallCaps('Filtered Member')} • <@${targetMember.id}>`;
+          if (targetId) {
+            purgeDesc += `\n${toSmallCaps('Filtered Member')} • <@${targetId}>`;
           }
 
           const purgeEmbed = new EmbedBuilder()
@@ -7138,12 +7225,12 @@ client.on('messageCreate', async (message) => {
           setTimeout(() => confMsg.delete().catch(() => {}), 5000);
 
           if (db) {
-            await db.collection('moderation_logs').add({
+            saveModLog({
               action: 'purge',
               channelId: message.channel.id,
               channelName: message.channel.name || 'Unknown',
               deletedCount: deletedCount,
-              targetId: targetMember ? targetMember.id : null,
+              targetId,
               targetTag: targetMember ? targetMember.user.tag : null,
               moderatorId: message.author.id,
               moderatorTag: message.author.tag,
@@ -7151,7 +7238,7 @@ client.on('messageCreate', async (message) => {
             });
           }
 
-          logToEmilliaLog(message.guild, 'purge', targetMember ? targetMember.user.tag : `#${message.channel.name}`, targetMember ? targetMember.id : message.channel.id, message.author.tag, `Purged ${deletedCount} message(s) in #${message.channel.name}`, [
+          logToEmilliaLog(message.guild, 'purge', targetMember ? targetMember.user.tag : (targetId || `#${message.channel.name}`), targetId || message.channel.id, message.author.tag, `Purged ${deletedCount} message(s) in #${message.channel.name}`, [
             { name: `${dot} Messages Purged`, value: `\`${deletedCount}\``, inline: true }
           ]);
         } catch (err) {
@@ -7165,7 +7252,7 @@ client.on('messageCreate', async (message) => {
           await targetMember.timeout(null, `Untimeout by ${message.author.tag}`);
 
           if (db) {
-            await db.collection('moderation_logs').add({
+            saveModLog({
               action: 'untimeout',
               targetId: targetMember.id,
               targetTag: targetMember.user.tag,
@@ -7214,7 +7301,7 @@ client.on('messageCreate', async (message) => {
           await handleUnbanIpClean(message.guild, targetId);
 
           if (db) {
-            await db.collection('moderation_logs').add({
+            saveModLog({
               action: 'unban',
               targetId: targetId,
               moderatorId: message.author.id,
@@ -7278,12 +7365,12 @@ client.on('messageCreate', async (message) => {
         return;
 
       } else if (actionKeyword === 'timeout' || actionKeyword === 'mute') {
-        const durationMatch = cleanQuery.match(/\b(\d+)\s*(m|min|minute|h|hour|d|day|w|week)s?\b/i);
+        const durationMatch = cleanQuery.match(/\b(\d+)\s*(s|sec|second|m|min|minute|h|hour|d|day|w|week)s?\b/i);
         let durationInfo = { ms: 10 * 60 * 1000, label: "10 minutes" };
         let reasonQuery = cleanQuery;
 
         if (durationMatch) {
-          durationInfo = parseDuration(durationMatch[0]);
+          durationInfo = parseDuration(durationMatch[0]) || durationInfo;
           reasonQuery = cleanQuery.replace(durationMatch[0], '');
         }
 
@@ -7293,7 +7380,7 @@ client.on('messageCreate', async (message) => {
           await targetMember.timeout(durationInfo.ms, reason);
 
           if (db) {
-            await db.collection('moderation_logs').add({
+            saveModLog({
               action: 'timeout',
               duration: durationInfo.label,
               targetId: targetMember.id,
@@ -7363,7 +7450,7 @@ client.on('messageCreate', async (message) => {
             .setTitle(`${toSmallCaps('Kicked from Server')}`)
             .setDescription(
               `<@${targetId}>\n` +
-              `${toSmallCaps('By')} • <@${message.author.tag}>\n` +
+              `${toSmallCaps('By')} • <@${message.author.id}>\n` +
               `${toSmallCaps('Reason')} • ${reason || 'No reason specified'}`
             )
             .setTimestamp()
@@ -7380,7 +7467,7 @@ client.on('messageCreate', async (message) => {
           await targetMember.kick(reason);
 
           if (db) {
-            await db.collection('moderation_logs').add({
+            saveModLog({
               action: 'kick',
               targetId: targetId,
               targetTag: targetTag,
@@ -7459,17 +7546,10 @@ client.on('messageCreate', async (message) => {
 
           const deletedCount = await deleteUserRecentMessages(message.channel, targetId, 15);
 
-          await targetMember.ban({ reason, deleteMessageSeconds: 86400 });
-          if (db) {
-            db.collection('verified_users').doc(targetId).get().then(doc => {
-              if (doc.exists && doc.data()?.ip) {
-                handleBanAltSweep(message?.guild || guild, targetId, reason).catch(() => {});
-              }
-            }).catch(() => {});
-          }
+          await targetMember.ban({ reason, deleteMessageSeconds: 86400 }); // guildBanAdd handles the alts
 
           if (db) {
-            await db.collection('moderation_logs').add({
+            saveModLog({
               action: 'ban',
               targetId: targetId,
               targetTag: targetTag,
@@ -7533,8 +7613,7 @@ client.on('messageCreate', async (message) => {
       if (!canUseAfk(message.member)) {
         return;
       }
-      let reason = cleanQuery.replace(/^afks?\s*/i, '').trim();
-      if (!reason) reason = 'No reason specified';
+      const reason = cleanAfkReason(cleanQuery.replace(/^afks?\s*/i, ''));
 
       const afkSince = Date.now();
       afkUsers.set(message.author.id, {
@@ -7559,7 +7638,7 @@ client.on('messageCreate', async (message) => {
       return;
     }
 
-    if (startsWithPrefix && (words.includes('warnings') || words.includes('warns') || words.includes('leaderboard') || words.includes('top'))) {
+    if (startsWithPrefix && WARN_LIST_COMMANDS.has(words[0])) {
 
       const isLeaderboard = words.includes('leaderboard') ||
                             words.includes('top') ||
@@ -8354,6 +8433,7 @@ client.on('interactionCreate', async (interaction) => {
           if (webhook) {
             await webhook.send({
               content: welcomeMsgContent,
+              allowedMentions: { users: [targetUserId] },
               username: interaction.member?.displayName || interaction.user.displayName || interaction.user.username,
               avatarURL: interaction.user.displayAvatarURL({ dynamic: true })
             });
@@ -8425,6 +8505,7 @@ client.on('interactionCreate', async (interaction) => {
         if (webhook) {
           await webhook.send({
             content: userMessage,
+            allowedMentions: { users: [targetUserId] },
             username: interaction.member?.displayName || interaction.user.displayName || interaction.user.username,
             avatarURL: interaction.user.displayAvatarURL({ dynamic: true })
           });
@@ -8438,7 +8519,8 @@ client.on('interactionCreate', async (interaction) => {
 
     if (!sentViaWebhook) {
       await interaction.reply({
-        content: `👋 <@${interaction.user.id}>: ${userMessage}`
+        content: `👋 <@${interaction.user.id}>: ${userMessage}`,
+        allowedMentions: { users: [targetUserId] }
       });
     }
     return;
@@ -8536,7 +8618,7 @@ client.on('interactionCreate', async (interaction) => {
         }, 5000);
         return;
       }
-      const reason = options.getString('reason') || 'No reason specified';
+      const reason = cleanAfkReason(options.getString('reason'));
       const afkSince = Date.now();
       afkUsers.set(user.id, {
         userId: user.id,
@@ -8568,6 +8650,7 @@ client.on('interactionCreate', async (interaction) => {
         member,
         user,
         channel,
+        defer: () => interaction.deferReply(),
         replyFn: makeReplyFn(interaction)
       }, targetMember, reason);
       return;
@@ -8575,6 +8658,7 @@ client.on('interactionCreate', async (interaction) => {
 
     if (commandName === 'warns') {
       const targetMember = options.getMember('user') || member;
+      await interaction.deferReply();
       await executeWarns('slash', {
         guild,
         member,
@@ -8586,6 +8670,7 @@ client.on('interactionCreate', async (interaction) => {
     }
 
     if (commandName === 'leaderboard') {
+      await interaction.deferReply();
       const usersWithWarnings = [];
       for (const [uname, udata] of preloadedMemories.entries()) {
         if (udata && udata.warnings && udata.warnings > 0) {
@@ -8678,12 +8763,16 @@ client.on('interactionCreate', async (interaction) => {
       }
 
       const durationInfo = parseDuration(durationStr);
+      if (!durationInfo) {
+        await sendContainer(interaction, { description: `<@${user.id}> • I don't understand \`${durationStr}\`. Try something like \`30s\`, \`10m\`, \`1h\` or \`1d\`.`, ephemeral: true });
+        return;
+      }
       await interaction.deferReply();
 
       try {
         await targetMember.timeout(durationInfo.ms, reason);
         if (db) {
-          await db.collection('moderation_logs').add({
+          saveModLog({
             action: 'timeout',
             duration: durationInfo.label,
             targetId: targetMember.id,
@@ -8727,9 +8816,9 @@ client.on('interactionCreate', async (interaction) => {
       } catch (err) {
         console.error("Timeout slash command error:", err);
         if (err.code === 50013) {
-          await interaction.reply({ content: "Mou! 🌸 I couldn't timeout this member because my role ('Emillia') is placed below their role in Discord Server Settings -> Roles! ❄️", ephemeral: true });
+          await replyToInteraction(interaction, "Mou! 🌸 I couldn't timeout this member because my role ('Emillia') is placed below their role in Discord Server Settings -> Roles! ❄️");
         } else {
-          await interaction.reply({ content: "Failed to timeout this member! 😰", ephemeral: true });
+          await replyToInteraction(interaction, "Failed to timeout this member! 😰");
         }
       }
       return;
@@ -8749,7 +8838,7 @@ client.on('interactionCreate', async (interaction) => {
       try {
         await targetMember.timeout(null, `Untimeout by ${user.tag}`);
         if (db) {
-          await db.collection('moderation_logs').add({
+          saveModLog({
             action: 'untimeout',
             targetId: targetMember.id,
             targetTag: targetMember.user.tag,
@@ -8774,7 +8863,7 @@ client.on('interactionCreate', async (interaction) => {
         logToEmilliaLog(guild, 'untimeout', targetMember.user.tag, targetMember.id, user.tag, `Untimeout by ${user.tag}`);
       } catch (err) {
         console.error("Untimeout slash command error:", err);
-        await interaction.reply({ content: "Failed to remove timeout from this user! 😰", ephemeral: true });
+        await replyToInteraction(interaction, "Failed to remove timeout from this user! 😰");
       }
       return;
     }
@@ -8787,6 +8876,7 @@ client.on('interactionCreate', async (interaction) => {
         member,
         user,
         channel,
+        defer: () => interaction.deferReply(),
         replyFn: makeReplyFn(interaction)
       }, targetMember, reason);
       return;
@@ -8800,6 +8890,7 @@ client.on('interactionCreate', async (interaction) => {
         member,
         user,
         channel,
+        defer: () => interaction.deferReply(),
         replyFn: makeReplyFn(interaction)
       }, targetMember, reason);
       return;
@@ -8843,7 +8934,7 @@ client.on('interactionCreate', async (interaction) => {
           .setTitle(`${toSmallCaps('Expulsion Notice')}`)
           .setDescription(
             `<@${targetId}>\n` +
-            `${toSmallCaps('By')} • <@${user.tag}>\n` +
+            `${toSmallCaps('By')} • <@${user.id}>\n` +
             `${toSmallCaps('Reason')} • ${reason}`
           )
           .setTimestamp()
@@ -8856,7 +8947,7 @@ client.on('interactionCreate', async (interaction) => {
         await targetMember.kick(reason);
 
         if (db) {
-          await db.collection('moderation_logs').add({
+          saveModLog({
             action: 'kick',
             targetId: targetId,
             targetTag: targetTag,
@@ -8886,7 +8977,7 @@ client.on('interactionCreate', async (interaction) => {
         ]);
       } catch (err) {
         console.error("Kick slash command error:", err);
-        await interaction.reply({ content: "Failed to kick this member! 😰", ephemeral: true });
+        await replyToInteraction(interaction, "Failed to kick this member! 😰");
       }
       return;
     }
@@ -8968,27 +9059,13 @@ client.on('interactionCreate', async (interaction) => {
       try {
         const deletedCount = await deleteUserRecentMessages(channel, targetId, 15);
         if (targetMember) {
-          await targetMember.ban({ reason, deleteMessageSeconds: 86400 });
-          if (db) {
-            db.collection('verified_users').doc(targetId).get().then(doc => {
-              if (doc.exists && doc.data()?.ip) {
-                handleBanAltSweep(message?.guild || guild, targetId, reason).catch(() => {});
-              }
-            }).catch(() => {});
-          }
+          await targetMember.ban({ reason, deleteMessageSeconds: 86400 }); // guildBanAdd handles the alts
         } else {
           await guild.members.ban(targetId, { reason, deleteMessageSeconds: 86400 });
-          if (db) {
-            db.collection('verified_users').doc(targetId).get().then(doc => {
-              if (doc.exists && doc.data()?.ip) {
-                handleBanAltSweep(message?.guild || guild, targetId, reason).catch(() => {});
-              }
-            }).catch(() => {});
-          }
         }
 
         if (db) {
-          await db.collection('moderation_logs').add({
+          saveModLog({
             action: 'ban',
             targetId: targetId,
             targetTag: targetTag,
@@ -9054,10 +9131,11 @@ client.on('interactionCreate', async (interaction) => {
       const targetId = options.getString('user_id').trim();
 
       try {
+        await interaction.deferReply();
         await guild.members.unban(targetId, `Unbanned by ${user.tag}`);
         await handleUnbanIpClean(guild, targetId);
         if (db) {
-          await db.collection('moderation_logs').add({
+          saveModLog({
             action: 'unban',
             targetId: targetId,
             moderatorId: user.id,
@@ -9081,7 +9159,7 @@ client.on('interactionCreate', async (interaction) => {
         logToEmilliaLog(guild, 'unban', targetId, targetId, user.tag, `Unbanned by ${user.tag}`);
       } catch (err) {
         console.error("Unban slash command error:", err);
-        await interaction.reply({ content: "Failed to unban this user ID! Make sure the ID is correct and they are banned. 😰", ephemeral: true });
+        await replyToInteraction(interaction, "Failed to unban this user ID! Make sure the ID is correct and they are banned. 😰");
       }
       return;
     }
@@ -9107,6 +9185,7 @@ client.on('interactionCreate', async (interaction) => {
         member,
         user,
         channel,
+        defer: () => interaction.deferReply(),
         replyFn: makeReplyFn(interaction)
       }, targetMember, reason);
       return;
@@ -9120,6 +9199,7 @@ client.on('interactionCreate', async (interaction) => {
         member,
         user,
         channel,
+        defer: () => interaction.deferReply(),
         replyFn: makeReplyFn(interaction)
       }, targetMember, reason);
       return;
@@ -9134,7 +9214,8 @@ client.on('interactionCreate', async (interaction) => {
       const targetUser = options.getUser('user');
 
       try {
-        const fetchLimit = Math.min(100, purgeAmount + 10);
+        await interaction.deferReply({ ephemeral: true });
+        const fetchLimit = targetUser ? 100 : Math.min(100, purgeAmount + 10);
         const fetched = await channel.messages.fetch({ limit: fetchLimit });
 
         let messagesToDelete;
@@ -9171,7 +9252,7 @@ client.on('interactionCreate', async (interaction) => {
         await sendContainer(interaction, purgeEmbed, { ephemeral: true });
 
         if (db) {
-          await db.collection('moderation_logs').add({
+          saveModLog({
             action: 'purge',
             channelId: channel.id,
             channelName: channel.name || 'Unknown',
@@ -9185,7 +9266,7 @@ client.on('interactionCreate', async (interaction) => {
         }
       } catch (err) {
         console.error("Purge slash command error:", err);
-        await interaction.reply({ content: "Something went wrong while purging messages! (Messages older than 14 days cannot be bulk deleted). 😰", ephemeral: true });
+        await replyToInteraction(interaction, "Something went wrong while purging messages! (Messages older than 14 days cannot be bulk deleted). 😰");
       }
       return;
     }
@@ -9341,9 +9422,7 @@ client.on('interactionCreate', async (interaction) => {
     }
   } catch (err) {
     console.error("Error executing slash command interaction:", err);
-    if (!interaction.replied && !interaction.deferred) {
-      await interaction.reply({ content: "Something went wrong while executing this command! 😰", ephemeral: true });
-    }
+    await replyToInteraction(interaction, "Something went wrong while executing this command! 😰").catch(() => {});
   }
 });
 
