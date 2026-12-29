@@ -13,7 +13,7 @@ const {
   mintCoinsToWallet,
   spendFromWallet,
   isChannelLinkedForCoins,
-  withUserLock,
+  withUserLocks,
   parsePositiveInt,
   recordTx,
   saveCentralBank,
@@ -64,7 +64,9 @@ const WORK_JOBS = [
   'crafted katana charms'
 ];
 
-const BLOCKED_ROLE_WORDS = ['admin', 'owner', 'mod', 'moderator', 'supervisor', 'staff', 'shogun', 'founder', 'manager', 'bot'];
+const BLOCKED_ROLE_WORDS = ['admin', 'owner', 'moderator', 'supervisor', 'staff', 'shogun', 'founder', 'manager'];
+// Too short to match anywhere, they'd block names like "Modern" or "Robot"
+const BLOCKED_SHORT_WORDS = /(^|[^a-z])(mod|bot)s?([^a-z]|$)/i;
 
 function buildContainerPayload({ title, description, footer, components = [], ephemeral = false }) {
   const container = new ContainerBuilder();
@@ -280,6 +282,10 @@ async function handleShopAndGamesCommand(message, client, db, sendContainer) {
       await sendContainer(message, `<@${authorId}> • You already own **${item.name}**.`);
       return true;
     }
+    if (item.category === 'role' && message.member.roles.cache.some(r => r.name.toLowerCase() === item.roleName.toLowerCase())) {
+      await sendContainer(message, `<@${authorId}> • You already have the **${item.roleName}** role.`);
+      return true;
+    }
 
     const spend = await spendFromWallet(authorId, message.author.username, item.price, `Shop: ${item.name}`, db);
     if (!spend.ok) {
@@ -327,7 +333,7 @@ async function handleShopAndGamesCommand(message, client, db, sendContainer) {
       await sendContainer(message, `<@${authorId}> • Usage: \`<customrole <Role Name> <#HEX>\` (e.g. \`<customrole Shadow Monarch #9B59B6\`)`);
       return true;
     }
-    if (BLOCKED_ROLE_WORDS.some(w => roleName.toLowerCase().includes(w))) {
+    if (BLOCKED_SHORT_WORDS.test(roleName) || BLOCKED_ROLE_WORDS.some(w => roleName.toLowerCase().includes(w))) {
       await sendContainer(message, `<@${authorId}> • That role name is reserved and cannot be used.`);
       return true;
     }
@@ -442,7 +448,7 @@ async function handleShopAndGamesCommand(message, client, db, sendContainer) {
     gambleCooldowns.set(authorId, now);
 
     if (cmd === 'cf' || cmd === 'coinflip') {
-      const pick = (args[2] || args[1] || 'heads').toLowerCase().startsWith('t') ? 'tails' : 'heads';
+      const pick = args.slice(1).some(a => /^t(ails?)?$/i.test(a)) ? 'tails' : 'heads';
       const win = Math.random() < 0.48;
       const landed = win ? pick : (pick === 'heads' ? 'tails' : 'heads');
       if (win) {
@@ -676,29 +682,27 @@ async function handleShopAndGamesButton(interaction, db) {
     }
     activeTrades.delete(tradeId);
 
-    const res = await withUserLock(trade.fromId, async () => {
-      return withUserLock(trade.toId, async () => {
-        const sender = await getTreasury(trade.fromId, trade.fromName, db);
-        const receiver = await getTreasury(trade.toId, trade.toName, db);
-        if (sender.frozen || receiver.frozen) return { ok: false, msg: 'One of the accounts is frozen.' };
-        if (sender.wallet < trade.amount) return { ok: false, msg: 'Sender no longer has enough AC in wallet.' };
+    const res = await withUserLocks(trade.fromId, trade.toId, async () => {
+      const sender = await getTreasury(trade.fromId, trade.fromName, db);
+      const receiver = await getTreasury(trade.toId, trade.toName, db);
+      if (sender.frozen || receiver.frozen) return { ok: false, msg: 'One of the accounts is frozen.' };
+      if (sender.wallet < trade.amount) return { ok: false, msg: 'Sender no longer has enough AC in wallet.' };
 
-        const tax = Math.floor((trade.amount * centralBank.transferTaxPercent) / 100);
-        const net = Math.max(1, trade.amount - tax);
-        sender.wallet -= trade.amount;
-        receiver.wallet += net;
-        recordTx(sender, 'TRADE_OUT', -trade.amount, `Trade to @${trade.toName}`);
-        recordTx(receiver, 'TRADE_IN', net, `Trade from @${trade.fromName}`);
-        centralBank.totalTaxCollected += tax;
-        centralBank.totalBurned += tax;
+      const tax = Math.floor((trade.amount * centralBank.transferTaxPercent) / 100);
+      const net = Math.max(1, trade.amount - tax);
+      sender.wallet -= trade.amount;
+      receiver.wallet += net;
+      recordTx(sender, 'TRADE_OUT', -trade.amount, `Trade to @${trade.toName}`);
+      recordTx(receiver, 'TRADE_IN', net, `Trade from @${trade.fromName}`);
+      centralBank.totalTaxCollected += tax;
+      centralBank.totalBurned += tax;
 
-        await Promise.all([
-          saveTreasury(trade.fromId, sender, db),
-          saveTreasury(trade.toId, receiver, db),
-          saveCentralBank(db)
-        ]);
-        return { ok: true, tax, net };
-      });
+      await Promise.all([
+        saveTreasury(trade.fromId, sender, db),
+        saveTreasury(trade.toId, receiver, db),
+        saveCentralBank(db)
+      ]);
+      return { ok: true, tax, net };
     });
 
     if (!res.ok) {

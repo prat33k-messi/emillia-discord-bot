@@ -29,6 +29,8 @@ const AUTHORIZED_ADMIN_IDS = new Set([
 // In-memory cache for ultra-fast response without database lag
 // userId -> { userId, spouseId, marriedAt, parentIds, childrenIds, updatedAt }
 const relationshipCache = new Map();
+// Stays false until the saved families are in memory. Nothing is written before that.
+let familiesLoaded = false;
 
 let dbRef = null;
 
@@ -240,21 +242,25 @@ async function initRelationshipFeature(db) {
   dbRef = db;
   if (!db) {
     console.log('[Relationship] Running in memory-only mode.');
+    familiesLoaded = true;
     return;
   }
 
   try {
     // One-time reset requested by Master (runs only once, never on subsequent restarts)
     const resetMarkerRef = db.collection('server_settings').doc('family_reset_v1');
-    const resetMarkerSnap = await resetMarkerRef.get().catch(() => null);
-    if (!resetMarkerSnap || !resetMarkerSnap.exists) {
+    // A failed read must not look like "never reset", or every family gets wiped
+    const resetMarkerSnap = await resetMarkerRef.get();
+    if (!resetMarkerSnap.exists) {
       await resetAllFamilies(db);
       await resetMarkerRef.set({ resetAt: new Date(), reason: 'Master requested full family reset' }).catch(() => {});
       console.log('[Relationship] One-time family_reset_v1 completed.');
+      familiesLoaded = true;
       return;
     }
 
     const snapshot = await db.collection('relationships').get();
+    familiesLoaded = true;
     if (!snapshot.empty) {
       snapshot.forEach(doc => {
         const d = doc.data();
@@ -271,8 +277,8 @@ async function initRelationshipFeature(db) {
 
       // One-time cleanup for any mutual parent-child cycles or stale links
       const cycleFixRef = db.collection('server_settings').doc('family_cycle_fix_v1');
-      const cycleFixSnap = await cycleFixRef.get().catch(() => null);
-      if (!cycleFixSnap || !cycleFixSnap.exists) {
+      const cycleFixSnap = await cycleFixRef.get();
+      if (!cycleFixSnap.exists) {
         let fixedCount = 0;
         for (const [uid, rec] of relationshipCache.entries()) {
           // Remove self-links or spouse-as-child/parent links
@@ -300,8 +306,8 @@ async function initRelationshipFeature(db) {
 
       // One-time restore for Aerion + Zeno -> Zoey&Sussy... link (v2)
       const restoreRef = db.collection('server_settings').doc('family_restore_zoey_v2');
-      const restoreSnap = await restoreRef.get().catch(() => null);
-      if (!restoreSnap || !restoreSnap.exists) {
+      const restoreSnap = await restoreRef.get();
+      if (!restoreSnap.exists) {
         const aerionId = '1013822181379162142';
         const zoeyId = '1543123348509167616';
         const aerionRec = getRelationshipRecord(aerionId);
@@ -335,6 +341,20 @@ async function initRelationshipFeature(db) {
   } catch (err) {
     console.error('[Relationship] Error loading relationships from Firestore:', err.message);
   }
+}
+
+let familyLoadRetry = null;
+
+/**
+ * Retries the startup load if it failed. Returns true once families are available.
+ */
+async function ensureFamiliesLoaded(db) {
+  if (familiesLoaded) return true;
+  if (!familyLoadRetry) {
+    familyLoadRetry = initRelationshipFeature(db).finally(() => { familyLoadRetry = null; });
+  }
+  await familyLoadRetry;
+  return familiesLoaded;
 }
 
 /**
@@ -1417,6 +1437,14 @@ async function handleRelationshipCommand(message, client, db, sendContainer = nu
     return true;
   }
 
+  if (!(await ensureFamiliesLoaded(db))) {
+    await sendRelContainer(message, {
+      description: 'Family records are unavailable right now. Please try again in a moment.',
+      footer: 'AniPedia Sanctuary'
+    }, sendContainer);
+    return true;
+  }
+
   // 1. <marry [@user]
   if (cmd === 'marry') {
     await handleMarryCommand(message, client, sendContainer);
@@ -1974,6 +2002,15 @@ async function handleRelationshipButton(interaction, client, db, sendContainer =
   if (!customId.startsWith('rel_')) return false;
 
   const isGuildInteraction = Boolean(interaction.guildId);
+
+  if (!familiesLoaded) {
+    ensureFamiliesLoaded(db);
+    await interaction.reply({
+      content: 'Family records are still loading. Please try again in a moment.',
+      ephemeral: isGuildInteraction
+    });
+    return true;
+  }
 
   // 1. Marriage Accept
   if (customId.startsWith('rel_marry_accept_')) {

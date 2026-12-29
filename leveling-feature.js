@@ -130,6 +130,8 @@ async function getUserLevelData(userId, username = 'Unknown', db = null) {
       }
     } catch (err) {
       console.error(`[Leveling] Error loading data for ${userId}:`, err.message);
+      // don't cache level 1 here, the next save would overwrite their real level
+      throw new Error('Could not load level data, please try again.');
     }
   }
 
@@ -651,7 +653,9 @@ async function handleRankCommand(context, client, db, sendContainer) {
   const channelId = context.channelId || channel?.id;
 
   if (LEVELING_TEST_MODE && (authorId !== MASTER_USER_ID || channelId !== TESTING_CHANNEL_ID)) {
-    if (isInteraction) {
+    if (isInteraction && context.deferred) {
+      await context.editReply({ content: `Leveling system is currently in private testing in <#${TESTING_CHANNEL_ID}> for Master.` });
+    } else if (isInteraction) {
       await context.reply({ content: `Leveling system is currently in private testing in <#${TESTING_CHANNEL_ID}> for Master.`, ephemeral: true });
     } else {
       const msg = await context.reply(`Leveling system is currently in private testing in <#${TESTING_CHANNEL_ID}> for Master.`);
@@ -948,7 +952,9 @@ async function handleXpLeaderboardCommand(context, client, db, sendContainer) {
   const channelId = context.channelId || context.channel?.id;
 
   if (LEVELING_TEST_MODE && (authorId !== MASTER_USER_ID || channelId !== TESTING_CHANNEL_ID)) {
-    if (isInteraction) {
+    if (isInteraction && context.deferred) {
+      await context.editReply({ content: `XP Leaderboard is currently in private testing in <#${TESTING_CHANNEL_ID}> for Master.` });
+    } else if (isInteraction) {
       await context.reply({ content: `XP Leaderboard is currently in private testing in <#${TESTING_CHANNEL_ID}> for Master.`, ephemeral: true });
     } else {
       const msg = await context.reply(`XP Leaderboard is currently in private testing in <#${TESTING_CHANNEL_ID}> for Master.`);
