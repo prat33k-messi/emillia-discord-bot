@@ -1073,7 +1073,8 @@ async function handleLfButton(interaction, db) {
       const profile = await getLfProfile(userId, db);
       if (!isLfComplete(profile)) {
         await interaction.editReply(buildContainer({
-          description: 'Please complete **Edit Profile** and **Set Anime & Char** first.'
+          description: 'Please complete **Edit Profile** and **Set Anime & Char** first.',
+          ephemeral: true
         }));
         return true;
       }
@@ -1086,8 +1087,9 @@ async function handleLfButton(interaction, db) {
     } catch (err) {
       console.error('[LF Preview Error]', err?.message || err);
       await interaction.editReply(buildContainer({
-        description: 'Could not generate your LF Card preview right now. Please try again.'
-      })).catch(() => {});
+        description: 'Could not generate your LF Card preview right now. Please try again.',
+        ephemeral: true
+      })).catch(() => interaction.editReply({ content: 'Could not generate your LF Card preview right now. Please try again.' }).catch(() => {}));
     }
     return true;
   }
@@ -1173,7 +1175,8 @@ async function handleLfModal(interaction, db) {
     await saveLfProfile(userId, profile, db);
     await interaction.editReply(buildContainer({
       title: 'Profile Saved',
-      description: 'Your LF Card profile details have been saved privately.'
+      description: 'Your LF Card profile details have been saved privately.',
+      ephemeral: true
     }));
     return true;
   }
@@ -1214,7 +1217,8 @@ async function handleLfModal(interaction, db) {
         `• **Favorite Character:** ${charName}${charMatch ? '' : ' *(no image found)*'}\n\n` +
         `Click **Confirm** to save both to your LF Card.`,
       imageUrl: charImage || animeImage || null,
-      components: [row]
+      components: [row],
+      ephemeral: true
     }));
     return true;
   }
@@ -1223,8 +1227,9 @@ async function handleLfModal(interaction, db) {
   } catch (err) {
     console.error('[LF Modal Error]', err?.message || err);
     await interaction.editReply(buildContainer({
-      description: 'Something went wrong while saving your LF Card. Please try again.'
-    })).catch(() => {});
+      description: 'Something went wrong while saving your LF Card. Please try again.',
+      ephemeral: true
+    })).catch(() => interaction.editReply({ content: 'Something went wrong while saving your LF Card. Please try again.' }).catch(() => {}));
     return true;
   }
 }
