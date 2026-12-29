@@ -16,7 +16,8 @@ const {
   SeparatorBuilder,
   MediaGalleryBuilder,
   MediaGalleryItemBuilder,
-  MessageFlags
+  MessageFlags,
+  PermissionFlagsBits
 } = require('discord.js');
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
 
@@ -95,6 +96,22 @@ const CARD_FONT = 'DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
 const lfCache = new Map();
 const pendingSelections = new Map();
 const lfViewCooldowns = new Map();
+let lfSaveCount = 0;
+
+const LF_DB_TIMEOUT_MS = 8000;
+// Modals must be opened within 3s of the click and cannot be deferred first
+const LF_MODAL_READ_TIMEOUT_MS = 2500;
+const LF_PREVIEW_TIMEOUT_MS = 25000;
+const ANILIST_TIMEOUT_MS = 6000;
+
+// Firestore retries internally for up to 10 minutes, so never await it unbounded
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 
 function buildContainer({ title, description, footer, imageUrl = null, components = [], ephemeral = false }) {
   const container = new ContainerBuilder();
@@ -127,7 +144,12 @@ function buildContainer({ title, description, footer, imageUrl = null, component
 }
 
 function queryAniList(query, variables) {
-  return new Promise((resolve) => {
+  return new Promise((resolvePromise) => {
+    let timer;
+    const resolve = (value) => {
+      clearTimeout(timer);
+      resolvePromise(value);
+    };
     const body = JSON.stringify({ query, variables });
     const req = https.request({
       hostname: 'graphql.anilist.co',
@@ -150,6 +172,11 @@ function queryAniList(query, variables) {
       });
     });
     req.on('error', () => resolve(null));
+    timer = setTimeout(() => {
+      console.error(`[LF AniList] No response after ${ANILIST_TIMEOUT_MS}ms`);
+      resolve(null);
+      req.destroy();
+    }, ANILIST_TIMEOUT_MS);
     req.write(body);
     req.end();
   });
@@ -193,9 +220,8 @@ async function searchAniListCharacter(search) {
   };
 }
 
-async function getLfProfile(userId, db = null) {
-  if (lfCache.has(userId)) return lfCache.get(userId);
-  let data = {
+function defaultLfProfile(userId) {
+  return {
     userId,
     theme: 'male', // 'male' (red) | 'female' (pink)
     name: '',
@@ -212,27 +238,44 @@ async function getLfProfile(userId, db = null) {
     customBg: '',
     views: 0
   };
-  if (db) {
-    try {
-      const doc = await db.collection('aiko_lf_cards').doc(userId).get();
-      if (doc.exists) data = { ...data, ...doc.data() };
-    } catch (err) {}
-  }
-  lfCache.set(userId, data);
-  return data;
 }
 
-async function saveLfProfile(userId, data, db = null) {
-  lfCache.set(userId, data);
-  if (db) {
-    try {
+// Throws if the stored profile cannot be read, so a blank one is never cached or shown as real
+async function getLfProfile(userId, db = null, timeoutMs = LF_DB_TIMEOUT_MS) {
+  if (lfCache.has(userId)) return lfCache.get(userId);
+  if (!db) return defaultLfProfile(userId);
+
+  const load = async () => {
+    const savesBefore = lfSaveCount;
+    const doc = await db.collection('aiko_lf_cards').doc(userId).get();
+    const data = { ...defaultLfProfile(userId), ...(doc.exists ? doc.data() : {}) };
+    // Skip caching if a save landed while reading, as this copy may be outdated
+    if (savesBefore === lfSaveCount && !lfCache.has(userId)) lfCache.set(userId, data);
+    return data;
+  };
+  return withTimeout(load(), timeoutMs, 'LF profile read');
+}
+
+// Writes only the changed fields. Throws if the save fails or cannot be confirmed in time.
+async function saveLfProfile(userId, changes, db = null) {
+  const patch = { ...changes };
+  const save = async () => {
+    if (db) {
       await db.collection('aiko_lf_cards').doc(userId).set({
-        ...data,
+        userId,
+        ...patch,
         updatedAt: new Date()
       }, { merge: true });
-    } catch (err) {}
-  }
+    }
+    lfSaveCount++;
+    if (lfCache.has(userId) || !db) {
+      lfCache.set(userId, { ...(lfCache.get(userId) || defaultLfProfile(userId)), ...patch });
+    }
+  };
+  await withTimeout(save(), LF_DB_TIMEOUT_MS, 'LF profile save');
 }
+
+const LF_ERROR_TEXT = 'I could not reach the LF Card storage, so your change may not have been saved. Please try again in a minute.';
 
 function isLfComplete(profile) {
   return Boolean(profile && profile.name && profile.bio && profile.animeName && profile.charName);
@@ -631,6 +674,16 @@ async function generateLfCard(member, profile, guild, db) {
 }
 
 async function handleLfCommand(message, client, db, sendContainer) {
+  try {
+    return await runLfCommand(message, client, db, sendContainer);
+  } catch (err) {
+    console.error('[LF Command Error]', err?.message || err);
+    await sendContainer(message, 'Something went wrong with your LF Card. If you were changing it, it may not have been saved. Please try again in a minute.').catch(() => {});
+    return true;
+  }
+}
+
+async function runLfCommand(message, client, db, sendContainer) {
   if (!message || !message.guild || message.author.bot) return false;
 
   const trimmed = (message.content || '').trim();
@@ -724,10 +777,10 @@ async function handleLfCommand(message, client, db, sendContainer) {
       await sendContainer(message, 'Sorry, this feature is not available for every member.');
       return true;
     }
-    const profile = await getLfProfile(authorId, db);
+    const changes = {};
     if ((args[1] || '').toLowerCase() === 'reset') {
-      profile.customBg = '';
-      await saveLfProfile(authorId, profile, db);
+      changes.customBg = '';
+      await saveLfProfile(authorId, changes, db);
       await sendContainer(message, `<@${authorId}> • Reset your LF Card background to the default theme.`);
       return true;
     }
@@ -742,17 +795,17 @@ async function handleLfCommand(message, client, db, sendContainer) {
       const bgCtx = bgCanvas.getContext('2d');
       bgCtx.drawImage(bgImg, 0, 0, 1024, 576);
       const bgBuf = bgCanvas.toBuffer('image/jpeg', 85);
-      profile.customBg = `data:image/jpeg;base64,${bgBuf.toString('base64')}`;
+      changes.customBg = `data:image/jpeg;base64,${bgBuf.toString('base64')}`;
     } catch (err) {
       console.error('Custom BG encode error:', err?.message || err);
-      profile.customBg = attached.url;
+      changes.customBg = attached.url;
     }
-    await saveLfProfile(authorId, profile, db);
+    await saveLfProfile(authorId, changes, db);
     await sendContainer(message, `<@${authorId}> • Saved your custom Server Booster LF Card background. Run \`<lf\` to see it.`);
     return true;
   }
 
-  const profile = await getLfProfile(authorId, db);
+  const changes = {};
 
   if (cmd === 'setname') {
     const val = args.slice(1).join(' ').trim().slice(0, 30);
@@ -760,8 +813,8 @@ async function handleLfCommand(message, client, db, sendContainer) {
       await sendContainer(message, 'Usage: `<setname <your name>`');
       return true;
     }
-    profile.name = val;
-    await saveLfProfile(authorId, profile, db);
+    changes.name = val;
+    await saveLfProfile(authorId, changes, db);
     await sendContainer(message, `LF Card name set to **${val}**.`);
     return true;
   }
@@ -772,8 +825,8 @@ async function handleLfCommand(message, client, db, sendContainer) {
       await sendContainer(message, 'Usage: `<setbio <your bio>`');
       return true;
     }
-    profile.bio = val;
-    await saveLfProfile(authorId, profile, db);
+    changes.bio = val;
+    await saveLfProfile(authorId, changes, db);
     await sendContainer(message, `LF Card bio updated.`);
     return true;
   }
@@ -784,9 +837,9 @@ async function handleLfCommand(message, client, db, sendContainer) {
       await sendContainer(message, 'Usage: `<setgender male` (Red) or `<setgender female` (Pink).');
       return true;
     }
-    profile.theme = (val === 'female' || val === 'pink') ? 'female' : 'male';
-    await saveLfProfile(authorId, profile, db);
-    await sendContainer(message, `LF Card theme set to **${profile.theme === 'female' ? 'Pink (Female)' : 'Red (Male)'}**.`);
+    changes.theme = (val === 'female' || val === 'pink') ? 'female' : 'male';
+    await saveLfProfile(authorId, changes, db);
+    await sendContainer(message, `LF Card theme set to **${changes.theme === 'female' ? 'Pink (Female)' : 'Red (Male)'}**.`);
     return true;
   }
 
@@ -796,8 +849,8 @@ async function handleLfCommand(message, client, db, sendContainer) {
       await sendContainer(message, 'Usage: `<setbestie @user`');
       return true;
     }
-    profile.bestieId = target.id;
-    await saveLfProfile(authorId, profile, db);
+    changes.bestieId = target.id;
+    await saveLfProfile(authorId, changes, db);
     await sendContainer(message, `LF Card Bestie set to <@${target.id}>.`);
     return true;
   }
@@ -824,8 +877,8 @@ async function handleLfCommand(message, client, db, sendContainer) {
       await sendContainer(message, 'Invalid date. Example: `<setbday 24-12` or `<setbday Dec 24`');
       return true;
     }
-    profile.birthday = formatted;
-    await saveLfProfile(authorId, profile, db);
+    changes.birthday = formatted;
+    await saveLfProfile(authorId, changes, db);
     await sendContainer(message, `LF Card birthday set to **${formatted}**.`);
     return true;
   }
@@ -837,8 +890,8 @@ async function handleLfCommand(message, client, db, sendContainer) {
       return true;
     }
     const status = (val === 'yes' || val === 'open') ? 'Open' : 'Closed';
-    profile.dmStatus = status;
-    await saveLfProfile(authorId, profile, db);
+    changes.dmStatus = status;
+    await saveLfProfile(authorId, changes, db);
     await sendContainer(message, `LF Card DM status set to **${status}**.`);
     return true;
   }
@@ -849,8 +902,8 @@ async function handleLfCommand(message, client, db, sendContainer) {
       await sendContainer(message, 'Usage: `<setcontinent Asia` (or Europe, North America, etc.)');
       return true;
     }
-    profile.continent = val;
-    await saveLfProfile(authorId, profile, db);
+    changes.continent = val;
+    await saveLfProfile(authorId, changes, db);
     await sendContainer(message, `LF Card continent set to **${val}**.`);
     return true;
   }
@@ -861,8 +914,8 @@ async function handleLfCommand(message, client, db, sendContainer) {
       await sendContainer(message, 'Usage: `<setinfo <short special note>`');
       return true;
     }
-    profile.specialInfo = val;
-    await saveLfProfile(authorId, profile, db);
+    changes.specialInfo = val;
+    await saveLfProfile(authorId, changes, db);
     await sendContainer(message, `LF Card special info set to **${val}**.`);
     return true;
   }
@@ -879,14 +932,14 @@ async function handleLfCommand(message, client, db, sendContainer) {
 
     if (attached && attached.contentType?.startsWith('image/')) {
       if (isAnime) {
-        profile.animeName = query || 'Custom Anime';
-        profile.animeImage = attached.url;
+        changes.animeName = query || 'Custom Anime';
+        changes.animeImage = attached.url;
       } else {
-        profile.charName = query || 'Custom Character';
-        profile.charImage = attached.url;
+        changes.charName = query || 'Custom Character';
+        changes.charImage = attached.url;
       }
-      await saveLfProfile(authorId, profile, db);
-      await sendContainer(message, `Saved your custom ${isAnime ? 'anime' : 'character'} (**${isAnime ? profile.animeName : profile.charName}**) with your attached image.`);
+      await saveLfProfile(authorId, changes, db);
+      await sendContainer(message, `Saved your custom ${isAnime ? 'anime' : 'character'} (**${isAnime ? changes.animeName : changes.charName}**) with your attached image.`);
       return true;
     }
 
@@ -944,7 +997,8 @@ async function handleLfCommand(message, client, db, sendContainer) {
       if (Date.now() - lastView >= 10 * 60 * 1000) {
         lfViewCooldowns.set(viewKey, Date.now());
         targetProfile.views = (targetProfile.views || 0) + 1;
-        await saveLfProfile(targetMember.id, targetProfile, db);
+        saveLfProfile(targetMember.id, { views: targetProfile.views }, db)
+          .catch(err => console.error('[LF Views Error]', err?.message || err));
       }
     }
 
@@ -959,6 +1013,28 @@ async function handleLfCommand(message, client, db, sendContainer) {
 }
 
 async function handleLfButton(interaction, db) {
+  try {
+    return await runLfButton(interaction, db);
+  } catch (err) {
+    console.error('[LF Button Error]', err?.message || err);
+    const id = interaction.customId || '';
+    const isRead = id.startsWith('lf_open_');
+    const payload = buildContainer({
+      description: isRead ? 'I could not load your LF Card right now. Please try again in a minute.' : LF_ERROR_TEXT,
+      ephemeral: true
+    });
+    if (id === 'lf_open_prefs' && interaction.deferred) {
+      await interaction.editReply(buildContainer({ description: 'I could not load your LF Card right now. Please try again in a minute.' })).catch(() => {});
+    } else if (interaction.deferred || interaction.replied) {
+      await interaction.followUp(payload).catch(() => {});
+    } else {
+      await interaction.reply(payload).catch(() => {});
+    }
+    return true;
+  }
+}
+
+async function runLfButton(interaction, db) {
   const id = interaction.customId || '';
   if (!id.startsWith('lf_')) return false;
 
@@ -1031,30 +1107,31 @@ async function handleLfButton(interaction, db) {
 
   // Open DMs & Theme Buttons
   if (id === 'lf_open_prefs') {
-    const profile = lfCache.get(userId) || {};
-    if (!lfCache.has(userId)) getLfProfile(userId, db).catch(() => {});
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const profile = await getLfProfile(userId, db);
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('lf_pref_dm_open').setLabel('DMs: Open').setStyle(profile.dmStatus === 'Open' ? ButtonStyle.Success : ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_pref_dm_closed').setLabel('DMs: Closed').setStyle(profile.dmStatus === 'Closed' ? ButtonStyle.Danger : ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_pref_theme_male').setLabel('Male').setStyle(profile.theme !== 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_pref_theme_female').setLabel('Female').setStyle(profile.theme === 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary)
     );
-    await interaction.reply(buildContainer({
+    await interaction.editReply(buildContainer({
       title: 'DMs & Card Theme',
       description: `Current: DMs **${profile.dmStatus || 'Not Set'}** | Theme **${profile.theme === 'female' ? 'Female' : 'Male'}**`,
-      components: [row],
-      ephemeral: true
+      components: [row]
     }));
     return true;
   }
 
   if (id.startsWith('lf_pref_')) {
+    await interaction.deferUpdate();
+    const changes = {};
+    if (id === 'lf_pref_dm_open') changes.dmStatus = 'Open';
+    else if (id === 'lf_pref_dm_closed') changes.dmStatus = 'Closed';
+    else if (id === 'lf_pref_theme_male') changes.theme = 'male';
+    else if (id === 'lf_pref_theme_female') changes.theme = 'female';
+    await saveLfProfile(userId, changes, db);
     const profile = await getLfProfile(userId, db);
-    if (id === 'lf_pref_dm_open') profile.dmStatus = 'Open';
-    else if (id === 'lf_pref_dm_closed') profile.dmStatus = 'Closed';
-    else if (id === 'lf_pref_theme_male') profile.theme = 'male';
-    else if (id === 'lf_pref_theme_female') profile.theme = 'female';
-    await saveLfProfile(userId, profile, db);
 
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('lf_pref_dm_open').setLabel('DMs: Open').setStyle(profile.dmStatus === 'Open' ? ButtonStyle.Success : ButtonStyle.Secondary),
@@ -1062,7 +1139,7 @@ async function handleLfButton(interaction, db) {
       new ButtonBuilder().setCustomId('lf_pref_theme_male').setLabel('Male').setStyle(profile.theme !== 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_pref_theme_female').setLabel('Female').setStyle(profile.theme === 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary)
     );
-    await interaction.update(buildContainer({
+    await interaction.editReply(buildContainer({
       title: 'DMs & Card Theme Updated',
       description: `Current: DMs **${profile.dmStatus || 'Not Set'}** | Theme **${profile.theme === 'female' ? 'Female' : 'Male'}**`,
       components: [row]
@@ -1084,14 +1161,17 @@ async function handleLfButton(interaction, db) {
       const fullMember = interaction.guild?.members?.cache.get(userId)
         || await interaction.guild?.members?.fetch(userId).catch(() => null)
         || interaction.member;
-      const { buffer, ext } = await generateLfCard(fullMember, profile, interaction.guild, db);
+      const { buffer, ext } = await withTimeout(
+        generateLfCard(fullMember, profile, interaction.guild, db),
+        LF_PREVIEW_TIMEOUT_MS,
+        'LF preview'
+      );
       const attachment = new AttachmentBuilder(buffer, { name: `lf_preview.${ext}` });
       await interaction.editReply({ files: [attachment] });
     } catch (err) {
       console.error('[LF Preview Error]', err?.message || err);
       await interaction.editReply(buildContainer({
-        description: 'Could not generate your LF Card preview right now. Please try again.',
-        ephemeral: true
+        description: 'Could not generate your LF Card preview right now. Please try again.'
       })).catch(() => interaction.editReply({ content: 'Could not generate your LF Card preview right now. Please try again.' }).catch(() => {}));
     }
     return true;
@@ -1112,20 +1192,23 @@ async function handleLfButton(interaction, db) {
       return true;
     }
 
-    pendingSelections.delete(token);
     if (!isConfirm) {
+      pendingSelections.delete(token);
       await interaction.update(buildContainer({ title: 'Cancelled', description: 'Selection cancelled.' }));
       return true;
     }
 
-    const profile = await getLfProfile(pending.userId, db);
+    // Acknowledge first: Discord drops the click if the save takes over 3s
+    await interaction.deferUpdate();
     if (pending.type === 'both') {
-      profile.animeName = pending.animeName;
-      profile.animeImage = pending.animeImage;
-      profile.charName = pending.charName;
-      profile.charImage = pending.charImage;
-      await saveLfProfile(pending.userId, profile, db);
-      await interaction.update(buildContainer({
+      await saveLfProfile(pending.userId, {
+        animeName: pending.animeName,
+        animeImage: pending.animeImage,
+        charName: pending.charName,
+        charImage: pending.charImage
+      }, db);
+      pendingSelections.delete(token);
+      await interaction.editReply(buildContainer({
         title: 'Saved to LF Card',
         description: `Saved **${pending.animeName}** and **${pending.charName}** to your LF Card.`,
         footer: 'AniPedia Lifestyle Card'
@@ -1133,16 +1216,12 @@ async function handleLfButton(interaction, db) {
       return true;
     }
 
-    if (pending.type === 'anime') {
-      profile.animeName = pending.name;
-      profile.animeImage = pending.imageUrl;
-    } else {
-      profile.charName = pending.name;
-      profile.charImage = pending.imageUrl;
-    }
-    await saveLfProfile(pending.userId, profile, db);
+    await saveLfProfile(pending.userId, pending.type === 'anime'
+      ? { animeName: pending.name, animeImage: pending.imageUrl }
+      : { charName: pending.name, charImage: pending.imageUrl }, db);
+    pendingSelections.delete(token);
 
-    await interaction.update(buildContainer({
+    await interaction.editReply(buildContainer({
       title: 'Saved to LF Card',
       description: `Set favorite ${pending.type === 'anime' ? 'anime' : 'character'} to **${pending.name}**.`,
       footer: 'AniPedia Lifestyle Card'
@@ -1159,27 +1238,31 @@ async function handleLfModal(interaction, db) {
 
   try {
   const userId = interaction.user.id;
-  const profile = await getLfProfile(userId, db);
 
   if (id === 'lf_modal_profile') {
-    profile.name = interaction.fields.getTextInputValue('lf_name').trim().slice(0, 30);
-    profile.bio = interaction.fields.getTextInputValue('lf_bio').trim().slice(0, 140);
+    const changes = {};
+    changes.name = interaction.fields.getTextInputValue('lf_name').trim().slice(0, 30);
+    changes.bio = interaction.fields.getTextInputValue('lf_bio').trim().slice(0, 140);
     const rawBday = interaction.fields.getTextInputValue('lf_bday').trim();
     if (rawBday) {
       const fmt = formatBirthdayInput(rawBday);
-      if (fmt) profile.birthday = fmt;
+      if (fmt) changes.birthday = fmt;
     }
     const rawRegion = interaction.fields.getTextInputValue('lf_region').trim();
-    if (rawRegion) profile.continent = rawRegion.slice(0, 24);
+    if (rawRegion) changes.continent = rawRegion.slice(0, 24);
     const rawInfo = interaction.fields.getTextInputValue('lf_info').trim();
-    profile.specialInfo = rawInfo.slice(0, 60);
+    changes.specialInfo = rawInfo.slice(0, 60);
 
-    await saveLfProfile(userId, profile, db);
-    await interaction.reply(buildContainer({
-      title: 'Profile Saved',
-      description: 'Your LF Card profile details have been saved privately.',
-      ephemeral: true
-    }));
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    await saveLfProfile(userId, changes, db);
+    await interaction.editReply({
+      embeds: [
+        new EmbedBuilder()
+          .setColor(0xff5ca8)
+          .setTitle('Profile Saved')
+          .setDescription('Your LF Card profile details have been saved privately.')
+      ]
+    });
     return true;
   }
 
@@ -1250,23 +1333,28 @@ async function handleLfSelect(interaction, db) {
   if (interaction.customId !== 'lf_select_bestie') return false;
   const userId = interaction.user.id;
   const selectedId = interaction.values?.[0];
+  await interaction.deferUpdate();
 
   if (!selectedId || selectedId === userId) {
-    await interaction.reply(buildContainer({ description: 'Please choose someone else as your Bestie.', ephemeral: true }));
+    await interaction.followUp(buildContainer({ description: 'Please choose someone else as your Bestie.', ephemeral: true }));
     return true;
   }
 
   const target = interaction.guild?.members.cache.get(selectedId) || await interaction.guild?.members.fetch(selectedId).catch(() => null);
   if (target?.user?.bot) {
-    await interaction.reply(buildContainer({ description: 'You cannot select a bot as your Bestie.', ephemeral: true }));
+    await interaction.followUp(buildContainer({ description: 'You cannot select a bot as your Bestie.', ephemeral: true }));
     return true;
   }
 
-  const profile = await getLfProfile(userId, db);
-  profile.bestieId = selectedId;
-  await saveLfProfile(userId, profile, db);
+  try {
+    await saveLfProfile(userId, { bestieId: selectedId }, db);
+  } catch (err) {
+    console.error('[LF Bestie Error]', err?.message || err);
+    await interaction.followUp(buildContainer({ description: LF_ERROR_TEXT, ephemeral: true })).catch(() => {});
+    return true;
+  }
 
-  await interaction.update(buildContainer({
+  await interaction.editReply(buildContainer({
     title: 'Bestie Updated',
     description: `Your LF Card Bestie is now <@${selectedId}>.`
   }));

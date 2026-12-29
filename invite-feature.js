@@ -287,7 +287,7 @@ function buildInviteReportEmbed(reportData, targetTag = 'User') {
   }
   embed.addFields({
     name: `• ${toSmallCaps('Active Server Invites Created')}`,
-    value: activeInvitesText,
+    value: activeInvitesText.length > 1024 ? activeInvitesText.slice(0, 1020) + '...' : activeInvitesText,
     inline: false
   });
 

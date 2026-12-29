@@ -1,5 +1,6 @@
 const { EmbedBuilder } = require('discord.js');
 const { checkIsVpn } = require('./vpn-detector');
+const { isUserBanned } = require('./ban-check');
 const https = require('https');
 
 const CLIENT_ID = process.env.DISCORD_CLIENT_ID || '1520655756888903750';
@@ -34,6 +35,11 @@ function httpsRequest(options, postData = null) {
 }
 
 function getClientIp(req) {
+  // Cloudflare (in front of Render) sets this itself. The first x-forwarded-for
+  // entry can be faked by the visitor.
+  const cfIp = req.headers['cf-connecting-ip'];
+  if (cfIp) return cfIp.trim();
+
   const forwarded = req.headers['x-forwarded-for'];
   if (forwarded) {
     const parts = forwarded.split(',');
@@ -362,14 +368,13 @@ function initVerificationPortal(app, client, db) {
     if (db) {
       try {
         // Live check active Discord bans for this IP
-        const guildBans = await guild.bans.fetch().catch(() => new Map());
         const matchingUsers = await db.collection('verified_users').where('ip', '==', clientIp).get();
         let activeBannedUserId = null;
 
         if (!matchingUsers.empty) {
           for (const doc of matchingUsers.docs) {
-            const linkedId = doc.data().userId;
-            if (guildBans.has(linkedId)) {
+            const linkedId = doc.data().userId || doc.id;
+            if (await isUserBanned(guild, linkedId)) {
               activeBannedUserId = linkedId;
               break;
             }
@@ -379,7 +384,7 @@ function initVerificationPortal(app, client, db) {
         const bannedIpDoc = await db.collection('banned_ips').doc(clientIp).get();
         if (bannedIpDoc.exists) {
           const recId = bannedIpDoc.data()?.bannedUserId;
-          if (recId && guildBans.has(recId)) {
+          if (recId && await isUserBanned(guild, recId)) {
             activeBannedUserId = recId;
           }
         }
@@ -413,7 +418,14 @@ function initVerificationPortal(app, client, db) {
           }
         }
         */ } catch (dbErr) {
-        console.error('[Verification Portal] Database check error:', dbErr);
+        console.error('[Verification Portal] Ban check error:', dbErr);
+        return res.status(503).send(renderHtmlPage({
+          status: 'error',
+          icon: '⚠️',
+          title: 'Please Try Again',
+          message: 'We could not finish the security check just now. Please wait a minute and try again.',
+          details: '<a class="btn" href="/verify">Try Again</a>'
+        }));
       }
     }
 
@@ -497,13 +509,7 @@ function initVerificationPortal(app, client, db) {
         /* legacy search */
       }
 
-      if (memberRole && !member.roles.cache.has(memberRole.id)) {
-        try { await member.roles.add(memberRole, 'Passed AniPedia Anti-VPN Verification Portal'); console.log('[Verification Portal] Successfully assigned ' + memberRole.name + ' to ' + userTag); client.emit('memberVerified', member); } catch (roleErr) { console.error('[Verification Portal] Role grant error:', roleErr); return res.status(500).send(renderHtmlPage({ status: 'error', icon: '⚠️', title: 'Role Permission Error', message: 'Verified your connection, but Discord prevented the bot from giving you the <strong>' + memberRole.name + '</strong> role.<br><br>👉 <strong>Server Admins:</strong> In Discord Server Settings ➔ Roles, drag the <strong>Aiko</strong> bot role <strong>ABOVE</strong> the <strong>' + memberRole.name + '</strong> role!', details: 'Discord API: ' + roleErr.message })); }
-      } else if (memberRole && member.roles.cache.has(memberRole.id)) {
-        client.emit('memberVerified', member);
-      }
-
-      // Store in verified_users
+      // Store in verified_users before giving the role, so nobody ends up verified without a record
       if (db) {
         await db.collection('verified_users').doc(userId).set({
           userId,
@@ -511,6 +517,12 @@ function initVerificationPortal(app, client, db) {
           ip: clientIp,
           verifiedAt: new Date()
         }, { merge: true });
+      }
+
+      if (memberRole && !member.roles.cache.has(memberRole.id)) {
+        try { await member.roles.add(memberRole, 'Passed AniPedia Anti-VPN Verification Portal'); console.log('[Verification Portal] Successfully assigned ' + memberRole.name + ' to ' + userTag); client.emit('memberVerified', member); } catch (roleErr) { console.error('[Verification Portal] Role grant error:', roleErr); return res.status(500).send(renderHtmlPage({ status: 'error', icon: '⚠️', title: 'Role Permission Error', message: 'Verified your connection, but Discord prevented the bot from giving you the <strong>' + memberRole.name + '</strong> role.<br><br>👉 <strong>Server Admins:</strong> In Discord Server Settings ➔ Roles, drag the <strong>Aiko</strong> bot role <strong>ABOVE</strong> the <strong>' + memberRole.name + '</strong> role!', details: 'Discord API: ' + roleErr.message })); }
+      } else if (memberRole && member.roles.cache.has(memberRole.id)) {
+        client.emit('memberVerified', member);
       }
 
       // Log success to #aiko-log

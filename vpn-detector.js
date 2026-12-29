@@ -13,12 +13,7 @@ function isPrivateIp(ip) {
     ip === 'localhost' ||
     ip.startsWith('10.') ||
     ip.startsWith('192.168.') ||
-    ip.startsWith('172.16.') ||
-    ip.startsWith('172.17.') ||
-    ip.startsWith('172.18.') ||
-    ip.startsWith('172.19.') ||
-    ip.startsWith('172.2') ||
-    ip.startsWith('172.3') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ip) || // 172.16.x to 172.31.x only
     ip.startsWith('fc00:') ||
     ip.startsWith('fe80:')
   );

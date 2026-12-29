@@ -111,7 +111,6 @@ async function recordArcaneAura(targetMember, auraPercent) {
       displayName,
       avatarUrl: existing.avatarUrl || '',
       aura: existing.aura,
-      iq: existing.iq,
       updatedAt: new Date()
     }, { merge: true }).catch(e => console.error('[Weekly Arcane] Firestore aura save error:', e.message));
   }
@@ -152,7 +151,6 @@ async function recordArcaneIq(targetMember, iqScore) {
       username,
       displayName,
       avatarUrl: existing.avatarUrl || '',
-      aura: existing.aura,
       iq: existing.iq,
       updatedAt: new Date()
     }, { merge: true }).catch(e => console.error('[Weekly Arcane] Firestore iq save error:', e.message));

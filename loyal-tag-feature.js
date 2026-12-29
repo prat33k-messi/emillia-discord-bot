@@ -16,6 +16,15 @@ const ANIPEDIA_GUILD_ID = '1517882821673357312';
 // In-memory cache for user clan / server tag data (userId -> clan object)
 const userClanCache = new Map();
 
+// Returns the tag object, null if it was removed, or undefined if the payload doesn't mention it
+function readTag(source) {
+  if (!source) return undefined;
+  if (source.primary_guild) return source.primary_guild;
+  if (source.clan) return source.clan;
+  if (source.primary_guild === null || source.clan === null) return null;
+  return undefined;
+}
+
 // Monkey-patch discord.js User and GuildMember so Discord's native 'clan' / 'primary_guild'
 // payload is not dropped by discord.js when parsing API/Gateway data
 if (User && User.prototype && !User.prototype.__clanPatched) {
@@ -23,10 +32,11 @@ if (User && User.prototype && !User.prototype.__clanPatched) {
   const originalUserPatch = User.prototype._patch;
   User.prototype._patch = function (data) {
     originalUserPatch.call(this, data);
-    if (data.clan) this.clan = data.clan;
-    if (data.primary_guild) {
-      this.primaryGuild = data.primary_guild;
-      this.clan = this.clan || data.primary_guild;
+    // null means the member took their tag off, so it has to clear the old one
+    const tag = readTag(data);
+    if (tag !== undefined) {
+      this.clan = tag;
+      if ('primary_guild' in data) this.primaryGuild = data.primary_guild;
     }
   };
 }
@@ -36,17 +46,12 @@ if (GuildMember && GuildMember.prototype && !GuildMember.prototype.__clanPatched
   const originalMemberPatch = GuildMember.prototype._patch;
   GuildMember.prototype._patch = function (data) {
     originalMemberPatch.call(this, data);
-    if (data.clan) this.clan = data.clan;
-    if (data.primary_guild) {
-      this.primaryGuild = data.primary_guild;
-      this.clan = this.clan || data.primary_guild;
-    }
-    if (data.user) {
-      if (data.user.clan && this.user) this.user.clan = data.user.clan;
-      if (data.user.primary_guild && this.user) {
-        this.user.primaryGuild = data.user.primary_guild;
-        this.user.clan = this.user.clan || data.user.primary_guild;
-      }
+    const tag = readTag(data);
+    if (tag !== undefined) this.clan = tag;
+    const userTag = readTag(data.user);
+    if (userTag !== undefined && this.user) {
+      this.user.clan = userTag;
+      if ('primary_guild' in data.user) this.user.primaryGuild = data.user.primary_guild;
     }
   };
 }
@@ -60,7 +65,7 @@ function matchesTextTag(text) {
   const lower = text.toLowerCase();
 
   // Full keywords
-  if (lower.includes('haki') || lower.includes('anipedia') || lower.includes('.ani')) {
+  if (/(?:^|[^a-z])haki(?:$|[^a-z])/.test(lower) || lower.includes('anipedia') || /\.ani(?:$|[^a-z])/.test(lower)) {
     return true;
   }
 
@@ -91,13 +96,15 @@ function hasServerTag(member, explicitClan = null) {
                member.primaryGuild ||
                member.primary_guild;
 
-  if (clan) {
+  const tagHidden = clan?.identity_enabled === false || clan?.identityEnabled === false;
+  if (clan && !tagHidden) {
     const idGuild = clan.identity_guild_id || clan.identityGuildId;
     if (idGuild && (idGuild === guild.id || idGuild === ANIPEDIA_GUILD_ID)) {
       return true;
     }
+    // Only trust the tag text when Discord doesn't say which server it belongs to
     const clanTag = (clan.tag || '').toLowerCase().trim();
-    if (clanTag && (clanTag === 'haki' || clanTag.includes('haki') || clanTag === 'ani' || clanTag.includes('ani'))) {
+    if (!idGuild && (clanTag === 'haki' || clanTag === 'ani')) {
       return true;
     }
   }
@@ -219,20 +226,19 @@ function initLoyalTagSystem(client) {
 
       // Extract clan from author or user or member in raw packet
       let userId = null;
-      let clanData = null;
+      let clanData;
       let guildId = packet.d.guild_id;
 
       if (packet.d.author && !packet.d.author.bot) {
         userId = packet.d.author.id;
-        clanData = packet.d.author.clan || packet.d.author.primary_guild;
+        clanData = readTag(packet.d.author);
       } else if (packet.d.user && !packet.d.user.bot) {
         userId = packet.d.user.id;
-        clanData = packet.d.user.clan || packet.d.user.primary_guild;
+        clanData = readTag(packet.d.user);
       }
 
       if (packet.d.member) {
-        clanData = clanData || packet.d.member.clan || packet.d.member.primary_guild ||
-                   packet.d.member.user?.clan || packet.d.member.user?.primary_guild;
+        clanData = clanData || readTag(packet.d.member) || readTag(packet.d.member.user) || clanData;
         if (!userId && packet.d.member.user) {
           userId = packet.d.member.user.id;
         }
@@ -241,7 +247,7 @@ function initLoyalTagSystem(client) {
       // Handle GUILD_MEMBERS_CHUNK to populate cache in bulk
       if (packet.t === 'GUILD_MEMBERS_CHUNK' && Array.isArray(packet.d.members)) {
         for (const m of packet.d.members) {
-          const c = m.clan || m.primary_guild || m.user?.clan || m.user?.primary_guild;
+          const c = readTag(m) || readTag(m.user);
           if (c && m.user?.id) {
             userClanCache.set(m.user.id, c);
           }
@@ -250,6 +256,8 @@ function initLoyalTagSystem(client) {
 
       if (userId && clanData) {
         userClanCache.set(userId, clanData);
+      } else if (userId && clanData === null) {
+        userClanCache.delete(userId);
       }
 
       // If a message was sent, immediately sync the author's Loyal role in that guild

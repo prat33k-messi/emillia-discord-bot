@@ -87,6 +87,13 @@ async function withUserLock(userId, fn) {
   }
 }
 
+// Always locks in the same order, so two people paying each other can't block one another
+async function withUserLocks(userIdA, userIdB, fn) {
+  if (userIdA === userIdB) return withUserLock(userIdA, fn);
+  const [first, second] = [userIdA, userIdB].sort();
+  return withUserLock(first, () => withUserLock(second, fn));
+}
+
 function parsePositiveInt(raw) {
   if (typeof raw === 'number') {
     return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
@@ -229,6 +236,8 @@ async function getTreasury(userId, username = 'User', db = null) {
       }
     } catch (err) {
       console.error(`[AikoBank] Error loading account for ${userId}:`, err.message);
+      // don't cache an empty account here, the next save would overwrite the real balance
+      throw new Error('Could not load the bank account, please try again.');
     }
   }
 
@@ -257,7 +266,8 @@ async function mintCoinsToWallet(userId, username, amount, source = 'reward', no
   if (!amount || amount <= 0) return null;
   return withUserLock(userId, async () => {
     const data = await getTreasury(userId, username, db);
-    if (data.frozen) return data;
+    // Refunds and winnings are the member's own money, so those still go through
+    if (data.frozen && source !== 'refund' && source !== 'gamble') return data;
 
     data.wallet += amount;
     data.totalEarned = (data.totalEarned || 0) + amount;
@@ -577,6 +587,11 @@ async function handleAikoCoinsCommand(message, client, db, sendContainer) {
     }
 
     if (cmd === 'mint' || cmd === 'givecoins' || cmd === 'addcoins') {
+      const account = await getTreasury(targetMember.id, targetMember.user.username, db);
+      if (account.frozen) {
+        await sendContainer(message, `<@${authorId}> • <@${targetMember.id}>'s account is frozen. Unfreeze it first.`);
+        return true;
+      }
       const updated = await mintCoinsToWallet(
         targetMember.id,
         targetMember.user.username,
@@ -709,33 +724,31 @@ async function handleAikoCoinsCommand(message, client, db, sendContainer) {
       return true;
     }
 
-    const result = await withUserLock(authorId, async () => {
-      return withUserLock(targetMember.id, async () => {
-        const sender = await getTreasury(authorId, message.author.username, db);
-        const receiver = await getTreasury(targetMember.id, targetMember.user.username, db);
+    const result = await withUserLocks(authorId, targetMember.id, async () => {
+      const sender = await getTreasury(authorId, message.author.username, db);
+      const receiver = await getTreasury(targetMember.id, targetMember.user.username, db);
 
-        if (sender.frozen) return { ok: false, msg: 'Your account is frozen.' };
-        if (receiver.frozen) return { ok: false, msg: `<@${targetMember.id}>'s account is frozen.` };
-        if (sender.wallet < amount) return { ok: false, msg: `Insufficient wallet funds. Wallet: \`${sender.wallet.toLocaleString()} ${CURRENCY_SYMBOL}\`.` };
+      if (sender.frozen) return { ok: false, msg: 'Your account is frozen.' };
+      if (receiver.frozen) return { ok: false, msg: `<@${targetMember.id}>'s account is frozen.` };
+      if (sender.wallet < amount) return { ok: false, msg: `Insufficient wallet funds. Wallet: \`${sender.wallet.toLocaleString()} ${CURRENCY_SYMBOL}\`.` };
 
-        const tax = Math.floor((amount * centralBank.transferTaxPercent) / 100);
-        const netReceived = Math.max(1, amount - tax);
+      const tax = Math.floor((amount * centralBank.transferTaxPercent) / 100);
+      const netReceived = Math.max(1, amount - tax);
 
-        sender.wallet -= amount;
-        receiver.wallet += netReceived;
-        recordTx(sender, 'TRANSFER_OUT', -amount, `To @${targetMember.user.username} (Tax: ${tax} ${CURRENCY_SYMBOL})`);
-        recordTx(receiver, 'TRANSFER_IN', netReceived, `From @${message.author.username}`);
+      sender.wallet -= amount;
+      receiver.wallet += netReceived;
+      recordTx(sender, 'TRANSFER_OUT', -amount, `To @${targetMember.user.username} (Tax: ${tax} ${CURRENCY_SYMBOL})`);
+      recordTx(receiver, 'TRANSFER_IN', netReceived, `From @${message.author.username}`);
 
-        centralBank.totalTaxCollected += tax;
-        centralBank.totalBurned += tax;
+      centralBank.totalTaxCollected += tax;
+      centralBank.totalBurned += tax;
 
-        await Promise.all([
-          saveTreasury(authorId, sender, db),
-          saveTreasury(targetMember.id, receiver, db),
-          saveCentralBank(db)
-        ]);
-        return { ok: true, amount, tax, netReceived, senderWallet: sender.wallet };
-      });
+      await Promise.all([
+        saveTreasury(authorId, sender, db),
+        saveTreasury(targetMember.id, receiver, db),
+        saveCentralBank(db)
+      ]);
+      return { ok: true, amount, tax, netReceived, senderWallet: sender.wallet };
     });
 
     if (!result.ok) {
@@ -831,6 +844,7 @@ module.exports = {
   isChannelLinkedForCoins,
   isSupervisorOrMaster,
   withUserLock,
+  withUserLocks,
   parsePositiveInt,
   recordTx,
   logBankAction,
