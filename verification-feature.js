@@ -8,6 +8,9 @@ const {
   MessageFlags
 } = require('discord.js');
 
+// Same address the portal itself uses
+const PORTAL_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'https://emillia-discord-bot.onrender.com').replace(/\/+$/, '');
+
 const CHALLENGE_ITEMS = [
   { name: 'Coffee Cup', emoji: '☕' },
   { name: 'Rice Ball', emoji: '🍙' },
@@ -36,12 +39,11 @@ function createVerificationPanelPayload(guild) {
     new TextDisplayBuilder().setContent(`-# AniPedia Security Shield • Click below to verify`)
   );
 
-  const baseUrl = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'https://emillia-discord-bot.onrender.com').replace(/\/+$/, '');
   const verifyBtn = new ButtonBuilder()
     .setLabel('Verify with AniPedia')
     .setEmoji('🛡️')
     .setStyle(ButtonStyle.Link)
-    .setURL(`${baseUrl}/verify`);
+    .setURL(`${PORTAL_URL}/verify`);
 
   const row = new ActionRowBuilder().addComponents(verifyBtn);
   container.addActionRowComponents(row);
@@ -144,7 +146,7 @@ async function handleVerificationButton(interaction, helpers = {}) {
       .setLabel('Complete Anti-VPN Verification')
       .setEmoji('🛡️')
       .setStyle(ButtonStyle.Link)
-      .setURL('https://emillia-discord-bot.onrender.com/verify')
+      .setURL(`${PORTAL_URL}/verify`)
   );
 
   await interaction.editReply({
