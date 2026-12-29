@@ -1193,7 +1193,15 @@ async function runLfButton(interaction, db) {
 
     if (!isConfirm) {
       pendingSelections.delete(token);
-      await interaction.update(buildContainer({ title: 'Cancelled', description: 'Selection cancelled.' }));
+      await interaction.update({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0xff5ca8)
+            .setTitle('Cancelled')
+            .setDescription('Selection cancelled.')
+        ],
+        components: []
+      });
       return true;
     }
 
@@ -1227,11 +1235,16 @@ async function runLfButton(interaction, db) {
       : `Set favorite ${pending.type === 'anime' ? 'anime' : 'character'} to **${pending.name}**.`;
     pendingSelections.delete(token);
 
-    await interaction.update(buildContainer({
-      title: 'Saved to LF Card',
-      description: savedDesc,
-      footer: 'AniPedia Lifestyle Card'
-    }));
+    await interaction.update({
+      embeds: [
+        new EmbedBuilder()
+          .setColor(0xff5ca8)
+          .setTitle('Saved to LF Card')
+          .setDescription(savedDesc)
+          .setFooter({ text: 'AniPedia Lifestyle Card' })
+      ],
+      components: []
+    });
     return true;
   }
 
