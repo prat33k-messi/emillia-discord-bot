@@ -10,6 +10,7 @@ const {
   TextInputBuilder,
   TextInputStyle,
   UserSelectMenuBuilder,
+  EmbedBuilder,
   ContainerBuilder,
   TextDisplayBuilder,
   SeparatorBuilder,
@@ -1072,10 +1073,9 @@ async function handleLfButton(interaction, db) {
     try {
       const profile = await getLfProfile(userId, db);
       if (!isLfComplete(profile)) {
-        await interaction.editReply(buildContainer({
-          description: 'Please complete **Edit Profile** and **Set Anime & Char** first.',
-          ephemeral: true
-        }));
+        await interaction.editReply({
+          content: 'Please complete **Edit Profile** and **Set Anime & Char** first.'
+        });
         return true;
       }
       const fullMember = interaction.guild?.members?.cache.get(userId)
@@ -1154,7 +1154,6 @@ async function handleLfModal(interaction, db) {
   const id = interaction.customId || '';
   if (!id.startsWith('lf_modal_')) return false;
 
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   try {
   const userId = interaction.user.id;
   const profile = await getLfProfile(userId, db);
@@ -1173,7 +1172,7 @@ async function handleLfModal(interaction, db) {
     profile.specialInfo = rawInfo.slice(0, 60);
 
     await saveLfProfile(userId, profile, db);
-    await interaction.editReply(buildContainer({
+    await interaction.reply(buildContainer({
       title: 'Profile Saved',
       description: 'Your LF Card profile details have been saved privately.',
       ephemeral: true
@@ -1182,6 +1181,7 @@ async function handleLfModal(interaction, db) {
   }
 
   if (id === 'lf_modal_anime') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const animeQuery = interaction.fields.getTextInputValue('lf_anime').trim();
     const charQuery = interaction.fields.getTextInputValue('lf_char').trim();
 
@@ -1210,26 +1210,35 @@ async function handleLfModal(interaction, db) {
       new ButtonBuilder().setCustomId(`lf_cancel_${token}`).setLabel('Cancel').setStyle(ButtonStyle.Danger)
     );
 
-    await interaction.editReply(buildContainer({
-      title: 'AniList Matches',
-      description:
+    const embed = new EmbedBuilder()
+      .setColor(0xff5ca8)
+      .setTitle('AniList Matches')
+      .setDescription(
         `• **Favorite Anime:** ${animeName}${animeMatch ? '' : ' *(no cover found)*'}\n` +
         `• **Favorite Character:** ${charName}${charMatch ? '' : ' *(no image found)*'}\n\n` +
-        `Click **Confirm** to save both to your LF Card.`,
-      imageUrl: charImage || animeImage || null,
-      components: [row],
-      ephemeral: true
-    }));
+        `Click **Confirm** to save both to your LF Card.`
+      );
+    if (charImage || animeImage) {
+      embed.setImage(charImage || animeImage);
+    }
+
+    await interaction.editReply({ embeds: [embed], components: [row] });
     return true;
   }
 
   return false;
   } catch (err) {
     console.error('[LF Modal Error]', err?.message || err);
-    await interaction.editReply(buildContainer({
-      description: 'Something went wrong while saving your LF Card. Please try again.',
-      ephemeral: true
-    })).catch(() => interaction.editReply({ content: 'Something went wrong while saving your LF Card. Please try again.' }).catch(() => {}));
+    if (interaction.deferred || interaction.replied) {
+      await interaction.editReply({
+        content: 'Something went wrong while saving your LF Card. Please try again.'
+      }).catch(() => {});
+    } else {
+      await interaction.reply({
+        content: 'Something went wrong while saving your LF Card. Please try again.',
+        flags: MessageFlags.Ephemeral
+      }).catch(() => {});
+    }
     return true;
   }
 }
