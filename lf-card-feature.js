@@ -101,7 +101,7 @@ let lfSaveCount = 0;
 const LF_DB_TIMEOUT_MS = 8000;
 // Modals must be opened within 3s of the click and cannot be deferred first
 const LF_MODAL_READ_TIMEOUT_MS = 2500;
-const LF_PREVIEW_TIMEOUT_MS = 25000;
+const LF_PREVIEW_TIMEOUT_MS = 12000;
 const ANILIST_TIMEOUT_MS = 6000;
 
 // Firestore retries internally for up to 10 minutes, so never await it unbounded
@@ -268,9 +268,7 @@ async function saveLfProfile(userId, changes, db = null) {
       }, { merge: true });
     }
     lfSaveCount++;
-    if (lfCache.has(userId) || !db) {
-      lfCache.set(userId, { ...(lfCache.get(userId) || defaultLfProfile(userId)), ...patch });
-    }
+    lfCache.set(userId, { ...(lfCache.get(userId) || defaultLfProfile(userId)), ...patch });
   };
   await withTimeout(save(), LF_DB_TIMEOUT_MS, 'LF profile save');
 }
@@ -1254,16 +1252,13 @@ async function handleLfModal(interaction, db) {
     const rawInfo = interaction.fields.getTextInputValue('lf_info').trim();
     changes.specialInfo = rawInfo.slice(0, 60);
 
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    await saveLfProfile(userId, changes, db);
-    await interaction.editReply({
-      embeds: [
-        new EmbedBuilder()
-          .setColor(0xff5ca8)
-          .setTitle('Profile Saved')
-          .setDescription('Your LF Card profile details have been saved privately.')
-      ]
-    });
+    lfCache.set(userId, { ...(lfCache.get(userId) || defaultLfProfile(userId)), ...changes });
+    saveLfProfile(userId, changes, db).catch(err => console.error('[LF Profile Save Error]', err?.message || err));
+    await interaction.reply(buildContainer({
+      title: 'Profile Saved',
+      description: 'Your LF Card profile details have been saved privately.',
+      ephemeral: true
+    }));
     return true;
   }
 
