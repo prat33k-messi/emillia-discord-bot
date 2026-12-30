@@ -40,6 +40,7 @@ let GIFEncoder = null;
 try { GIFEncoder = require('gif-encoder-2'); } catch (e) {}
 const { getUserLevelData } = require('./leveling-feature');
 const { loadUserFixedStats, fixedAuraCache, fixedIqCache } = require('./fixed-stats-feature');
+const { isHopeless } = require('./discord-limits');
 
 const MASTER_USER_ID = '1013822181379162142';
 const LF_SETUP_CHANNEL_ID = '1586459263843438632';
@@ -95,12 +96,15 @@ const CARD_FONT = 'DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
 const lfCache = new Map();
 const pendingSelections = new Map();
 const lfViewCooldowns = new Map();
+// Members whose card is being drawn, so spamming <lf or Preview can't pile up
+const drawingFor = new Set();
 let lfSaveCount = 0;
 
 const LF_DB_TIMEOUT_MS = 8000;
 // Modals must be opened within 3s of the click and cannot be deferred first
 const LF_MODAL_READ_TIMEOUT_MS = 2500;
 const LF_PREVIEW_TIMEOUT_MS = 25000;
+const LF_STATS_TIMEOUT_MS = 4000;
 const ANILIST_TIMEOUT_MS = 6000;
 
 // Firestore retries internally for up to 10 minutes, so never await it unbounded
@@ -471,7 +475,15 @@ async function generateLfCard(member, profile, guild, db) {
   ctx.restore();
 
   // Fetch live stats: Level (check highest Level X+ role too), Highest Role, Aura, IQ
-  const levelData = await getUserLevelData(member.id, member.user.username, db);
+  // The card is still worth showing without these, so don't fail or wait long for them
+  const optional = (promise, label) => withTimeout(promise, LF_STATS_TIMEOUT_MS, label).catch(err => {
+    console.error('[LF Stats Error]', err?.message || err);
+    return null;
+  });
+  const [levelData, stats] = await Promise.all([
+    optional(getUserLevelData(member.id, member.user.username, db), 'Level read'),
+    optional(loadUserFixedStats(db, member.id), 'Aura/IQ read')
+  ]);
   let roleLevelNum = 0;
   let roleLevelDisplay = '';
   if (member.roles?.cache) {
@@ -486,10 +498,9 @@ async function generateLfCard(member, profile, guild, db) {
       }
     }
   }
-  const numericLevel = levelData.level || 1;
-  const displayLevel = roleLevelNum > numericLevel ? roleLevelDisplay : `${numericLevel}`;
+  const numericLevel = levelData ? levelData.level || 1 : 0;
+  const displayLevel = roleLevelNum > numericLevel ? roleLevelDisplay : `${numericLevel || '?'}`;
 
-  const stats = await loadUserFixedStats(db, member.id);
   const rawAura = stats?.fixedAura ?? fixedAuraCache.get(member.id) ?? stats?.lastAura;
   const cachedIq = fixedIqCache.get(member.id);
   const rawIq = stats?.fixedIq?.score ?? (cachedIq && typeof cachedIq === 'object' ? cachedIq.score : cachedIq) ?? stats?.lastIq;
@@ -677,6 +688,7 @@ async function handleLfCommand(message, client, db, sendContainer) {
     return await runLfCommand(message, client, db, sendContainer);
   } catch (err) {
     console.error('[LF Command Error]', err?.message || err);
+    if (isHopeless(err)) return true;
     await sendContainer(message, 'Something went wrong with your LF Card. If you were changing it, it may not have been saved. Please try again in a minute.').catch(() => {});
     return true;
   }
@@ -1001,10 +1013,20 @@ async function runLfCommand(message, client, db, sendContainer) {
       }
     }
 
-    if (message.channel.sendTyping) message.channel.sendTyping().catch(() => {});
-    const { buffer, ext } = await generateLfCard(targetMember, targetProfile, message.guild, db);
-    const attachment = new AttachmentBuilder(buffer, { name: `lf_${targetMember.id}.${ext}` });
-    await message.reply({ files: [attachment] });
+    if (drawingFor.has(authorId)) return true;
+    drawingFor.add(authorId);
+    try {
+      if (message.channel.sendTyping) message.channel.sendTyping().catch(() => {});
+      const { buffer, ext } = await withTimeout(
+        generateLfCard(targetMember, targetProfile, message.guild, db),
+        LF_PREVIEW_TIMEOUT_MS,
+        'LF card'
+      );
+      const attachment = new AttachmentBuilder(buffer, { name: `lf_${targetMember.id}.${ext}` });
+      await message.reply({ files: [attachment] });
+    } finally {
+      drawingFor.delete(authorId);
+    }
     return true;
   }
 
@@ -1016,6 +1038,8 @@ async function handleLfButton(interaction, db) {
     return await runLfButton(interaction, db);
   } catch (err) {
     console.error('[LF Button Error]', err?.message || err);
+    // The click has expired or Discord is limiting us, so another reply would fail too
+    if (isHopeless(err)) return true;
     const id = interaction.customId || '';
     const isRead = id.startsWith('lf_open_');
     const payload = buildContainer({
@@ -1146,8 +1170,13 @@ async function runLfButton(interaction, db) {
 
   // Ephemeral Preview
   if (id === 'lf_preview') {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    if (drawingFor.has(userId)) {
+      await interaction.reply(buildContainer({ description: 'Your card is still being drawn, one moment.', ephemeral: true }));
+      return true;
+    }
+    drawingFor.add(userId);
     try {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const profile = await getLfProfile(userId, db);
       if (!isLfComplete(profile)) {
         await interaction.editReply(buildContainer({
@@ -1167,9 +1196,12 @@ async function runLfButton(interaction, db) {
       await interaction.editReply({ files: [attachment] });
     } catch (err) {
       console.error('[LF Preview Error]', err?.message || err);
+      if (isHopeless(err)) return true;
       await interaction.editReply(buildContainer({
         description: 'Could not generate your LF Card preview right now. Please try again.'
       })).catch(() => interaction.editReply({ content: 'Could not generate your LF Card preview right now. Please try again.' }).catch(() => {}));
+    } finally {
+      drawingFor.delete(userId);
     }
     return true;
   }
@@ -1233,8 +1265,8 @@ async function handleLfModal(interaction, db) {
   const id = interaction.customId || '';
   if (!id.startsWith('lf_modal_')) return false;
 
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   try {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const userId = interaction.user.id;
 
   if (id === 'lf_modal_profile') {
@@ -1303,6 +1335,7 @@ async function handleLfModal(interaction, db) {
   return false;
   } catch (err) {
     console.error('[LF Modal Error]', err?.message || err);
+    if (isHopeless(err)) return true;
     await interaction.editReply(buildContainer({
       description: LF_ERROR_TEXT
     })).catch(() => interaction.editReply({ content: LF_ERROR_TEXT }).catch(() => {}));
