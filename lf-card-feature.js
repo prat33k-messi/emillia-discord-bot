@@ -10,6 +10,7 @@ const {
   TextInputBuilder,
   TextInputStyle,
   UserSelectMenuBuilder,
+  EmbedBuilder,
   ContainerBuilder,
   TextDisplayBuilder,
   SeparatorBuilder,
@@ -20,7 +21,7 @@ const {
 } = require('discord.js');
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
 
-async function loadImageSafe(src, timeoutMs = 4500) {
+async function loadImageSafe(src, timeoutMs = 2500) {
   if (!src) return null;
   if (typeof src !== 'string' || src.startsWith('data:')) {
     return await loadImage(src);
@@ -103,9 +104,9 @@ let lfSaveCount = 0;
 const LF_DB_TIMEOUT_MS = 8000;
 // Modals must be opened within 3s of the click and cannot be deferred first
 const LF_MODAL_READ_TIMEOUT_MS = 2500;
-const LF_PREVIEW_TIMEOUT_MS = 25000;
+const LF_PREVIEW_TIMEOUT_MS = 12000;
 const LF_STATS_TIMEOUT_MS = 4000;
-const ANILIST_TIMEOUT_MS = 6000;
+const ANILIST_TIMEOUT_MS = 3000;
 
 // Firestore retries internally for up to 10 minutes, so never await it unbounded
 function withTimeout(promise, ms, label) {
@@ -259,6 +260,12 @@ async function getLfProfile(userId, db = null, timeoutMs = LF_DB_TIMEOUT_MS) {
   return withTimeout(load(), timeoutMs, 'LF profile read');
 }
 
+// Shows a change right away, but only on top of a card that is already loaded. Caching the
+// change alone would make the rest of the member's card look empty until the next restart.
+function cacheLfChanges(userId, changes) {
+  if (lfCache.has(userId)) lfCache.set(userId, { ...lfCache.get(userId), ...changes });
+}
+
 // Writes only the changed fields. Throws if the save fails or cannot be confirmed in time.
 async function saveLfProfile(userId, changes, db = null) {
   const patch = { ...changes };
@@ -271,9 +278,8 @@ async function saveLfProfile(userId, changes, db = null) {
       }, { merge: true });
     }
     lfSaveCount++;
-    if (lfCache.has(userId) || !db) {
-      lfCache.set(userId, { ...(lfCache.get(userId) || defaultLfProfile(userId)), ...patch });
-    }
+    if (!db && !lfCache.has(userId)) lfCache.set(userId, defaultLfProfile(userId));
+    cacheLfChanges(userId, patch);
   };
   await withTimeout(save(), LF_DB_TIMEOUT_MS, 'LF profile save');
 }
@@ -643,21 +649,21 @@ async function generateLfCard(member, profile, guild, db) {
     }
   ];
 
+  const circleImgs = await Promise.all(
+    circleItems.map(item => (item.imgUrl ? loadImageSafe(item.imgUrl).catch(() => null) : Promise.resolve(null)))
+  );
+
   const circleY = 434;
   const circleR = 44;
-  for (const item of circleItems) {
+  for (let idx = 0; idx < circleItems.length; idx++) {
+    const item = circleItems[idx];
+    const img = circleImgs[idx];
     ctx.save();
     ctx.beginPath();
     ctx.arc(item.cx, circleY, circleR, 0, Math.PI * 2);
     ctx.clip();
-    if (item.imgUrl) {
-      try {
-        const img = await loadImageSafe(item.imgUrl);
-        ctx.drawImage(img, item.cx - circleR, circleY - circleR, circleR * 2, circleR * 2);
-      } catch (e) {
-        ctx.fillStyle = '#252630';
-        ctx.fill();
-      }
+    if (img) {
+      ctx.drawImage(img, item.cx - circleR, circleY - circleR, circleR * 2, circleR * 2);
     } else {
       ctx.fillStyle = '#252630';
       ctx.fill();
@@ -995,7 +1001,7 @@ async function runLfCommand(message, client, db, sendContainer) {
 
     if (!isLfComplete(targetProfile)) {
       const msgText = targetMember.id === authorId
-        ? `Please create your LF card at <#${LF_SETUP_CHANNEL_ID}> using \`<setname\`, \`<setbio\`, \`<setanime\`, and \`<setchar\`.`
+        ? `Please create your LF card in <#${LF_SETUP_CHANNEL_ID}> using the **Edit Profile** and **Set Anime & Char** buttons.`
         : `<@${targetMember.id}> has not created their LF card yet. They can create it at <#${LF_SETUP_CHANNEL_ID}>.`;
       await sendContainer(message, msgText);
       return true;
@@ -1013,8 +1019,8 @@ async function runLfCommand(message, client, db, sendContainer) {
       }
     }
 
-    if (drawingFor.has(authorId)) return true;
-    drawingFor.add(authorId);
+    if (drawingFor.has(`lf_${authorId}`)) return true;
+    drawingFor.add(`lf_${authorId}`);
     try {
       if (message.channel.sendTyping) message.channel.sendTyping().catch(() => {});
       const { buffer, ext } = await withTimeout(
@@ -1025,7 +1031,7 @@ async function runLfCommand(message, client, db, sendContainer) {
       const attachment = new AttachmentBuilder(buffer, { name: `lf_${targetMember.id}.${ext}` });
       await message.reply({ files: [attachment] });
     } finally {
-      drawingFor.delete(authorId);
+      drawingFor.delete(`lf_${authorId}`);
     }
     return true;
   }
@@ -1069,9 +1075,10 @@ async function runLfButton(interaction, db) {
 
   // Open Profile Modal (Name, Bio, Birthday, Region, Special Info)
   if (id === 'lf_open_profile') {
-    const profile = await getLfProfile(userId, db, LF_MODAL_READ_TIMEOUT_MS);
+    const profile = lfCache.get(userId) || {};
+    if (!lfCache.has(userId)) getLfProfile(userId, db).catch(() => {});
     const modal = new ModalBuilder()
-      .setCustomId('lf_modal_profile')
+      .setCustomId(lfCache.has(userId) ? 'lf_modal_profile' : 'lf_modal_profile_blank')
       .setTitle('Edit Your Lifestyle Card')
       .addComponents(
         new ActionRowBuilder().addComponents(
@@ -1096,7 +1103,8 @@ async function runLfButton(interaction, db) {
 
   // Open Anime & Character Modal
   if (id === 'lf_open_anime') {
-    const profile = await getLfProfile(userId, db, LF_MODAL_READ_TIMEOUT_MS);
+    const profile = lfCache.get(userId) || {};
+    if (!lfCache.has(userId)) getLfProfile(userId, db).catch(() => {});
     const modal = new ModalBuilder()
       .setCustomId('lf_modal_anime')
       .setTitle('Set Favorite Anime & Character')
@@ -1128,18 +1136,19 @@ async function runLfButton(interaction, db) {
 
   // Open DMs & Theme Buttons
   if (id === 'lf_open_prefs') {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    const profile = await getLfProfile(userId, db);
+    const profile = lfCache.get(userId) || {};
+    if (!lfCache.has(userId)) getLfProfile(userId, db).catch(() => {});
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('lf_pref_dm_open').setLabel('DMs: Open').setStyle(profile.dmStatus === 'Open' ? ButtonStyle.Success : ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_pref_dm_closed').setLabel('DMs: Closed').setStyle(profile.dmStatus === 'Closed' ? ButtonStyle.Danger : ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_pref_theme_male').setLabel('Male').setStyle(profile.theme !== 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_pref_theme_female').setLabel('Female').setStyle(profile.theme === 'female' ? ButtonStyle.Primary : ButtonStyle.Secondary)
     );
-    await interaction.editReply(buildContainer({
+    await interaction.reply(buildContainer({
       title: 'DMs & Card Theme',
       description: `Current: DMs **${profile.dmStatus || 'Not Set'}** | Theme **${profile.theme === 'female' ? 'Female' : 'Male'}**`,
-      components: [row]
+      components: [row],
+      ephemeral: true
     }));
     return true;
   }
@@ -1177,11 +1186,11 @@ async function runLfButton(interaction, db) {
     drawingFor.add(userId);
     try {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      const profile = await getLfProfile(userId, db);
+      const profile = await getLfProfile(userId, db, LF_MODAL_READ_TIMEOUT_MS);
       if (!isLfComplete(profile)) {
-        await interaction.editReply(buildContainer({
-          description: 'Please complete **Edit Profile** and **Set Anime & Char** first.'
-        }));
+        await interaction.editReply({
+          content: 'Please complete **Edit Profile** and **Set Anime & Char** first.'
+        });
         return true;
       }
       const fullMember = interaction.guild?.members?.cache.get(userId)
@@ -1197,9 +1206,9 @@ async function runLfButton(interaction, db) {
     } catch (err) {
       console.error('[LF Preview Error]', err?.message || err);
       if (isHopeless(err)) return true;
-      await interaction.editReply(buildContainer({
-        description: 'Could not generate your LF Card preview right now. Please try again.'
-      })).catch(() => interaction.editReply({ content: 'Could not generate your LF Card preview right now. Please try again.' }).catch(() => {}));
+      await interaction.editReply({
+        content: 'Could not generate your LF Card preview right now. Please try again.'
+      }).catch(() => {});
     } finally {
       drawingFor.delete(userId);
     }
@@ -1223,38 +1232,46 @@ async function runLfButton(interaction, db) {
 
     if (!isConfirm) {
       pendingSelections.delete(token);
-      await interaction.update(buildContainer({ title: 'Cancelled', description: 'Selection cancelled.' }));
+      await interaction.update({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0xff5ca8)
+            .setTitle('Cancelled')
+            .setDescription('Selection cancelled.')
+        ],
+        components: []
+      });
       return true;
     }
 
-    // Acknowledge first: Discord drops the click if the save takes over 3s
-    await interaction.deferUpdate();
-    if (pending.type === 'both') {
-      await saveLfProfile(pending.userId, {
-        animeName: pending.animeName,
-        animeImage: pending.animeImage,
-        charName: pending.charName,
-        charImage: pending.charImage
-      }, db);
-      pendingSelections.delete(token);
-      await interaction.editReply(buildContainer({
-        title: 'Saved to LF Card',
-        description: `Saved **${pending.animeName}** and **${pending.charName}** to your LF Card.`,
-        footer: 'AniPedia Lifestyle Card'
-      }));
-      return true;
-    }
+    const savePatch = pending.type === 'both'
+      ? {
+          animeName: pending.animeName,
+          animeImage: pending.animeImage,
+          charName: pending.charName,
+          charImage: pending.charImage
+        }
+      : pending.type === 'anime'
+        ? { animeName: pending.name, animeImage: pending.imageUrl }
+        : { charName: pending.name, charImage: pending.imageUrl };
+    cacheLfChanges(pending.userId, savePatch);
+    saveLfProfile(pending.userId, savePatch, db).catch(err => console.error('[LF Confirm Save Error]', err?.message || err));
 
-    await saveLfProfile(pending.userId, pending.type === 'anime'
-      ? { animeName: pending.name, animeImage: pending.imageUrl }
-      : { charName: pending.name, charImage: pending.imageUrl }, db);
+    const savedDesc = pending.type === 'both'
+      ? `Saved **${pending.animeName}** and **${pending.charName}** to your LF Card.`
+      : `Set favorite ${pending.type === 'anime' ? 'anime' : 'character'} to **${pending.name}**.`;
     pendingSelections.delete(token);
 
-    await interaction.editReply(buildContainer({
-      title: 'Saved to LF Card',
-      description: `Set favorite ${pending.type === 'anime' ? 'anime' : 'character'} to **${pending.name}**.`,
-      footer: 'AniPedia Lifestyle Card'
-    }));
+    await interaction.update({
+      embeds: [
+        new EmbedBuilder()
+          .setColor(0xff5ca8)
+          .setTitle('Saved to LF Card')
+          .setDescription(savedDesc)
+          .setFooter({ text: 'AniPedia Lifestyle Card' })
+      ],
+      components: []
+    });
     return true;
   }
 
@@ -1266,10 +1283,9 @@ async function handleLfModal(interaction, db) {
   if (!id.startsWith('lf_modal_')) return false;
 
   try {
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const userId = interaction.user.id;
 
-  if (id === 'lf_modal_profile') {
+  if (id === 'lf_modal_profile' || id === 'lf_modal_profile_blank') {
     const changes = {};
     changes.name = interaction.fields.getTextInputValue('lf_name').trim().slice(0, 30);
     changes.bio = interaction.fields.getTextInputValue('lf_bio').trim().slice(0, 140);
@@ -1281,12 +1297,15 @@ async function handleLfModal(interaction, db) {
     const rawRegion = interaction.fields.getTextInputValue('lf_region').trim();
     if (rawRegion) changes.continent = rawRegion.slice(0, 24);
     const rawInfo = interaction.fields.getTextInputValue('lf_info').trim();
-    changes.specialInfo = rawInfo.slice(0, 60);
+    // An empty box only means "remove it" if the form showed what was saved
+    if (rawInfo || id === 'lf_modal_profile') changes.specialInfo = rawInfo.slice(0, 60);
 
-    await saveLfProfile(userId, changes, db);
-    await interaction.editReply(buildContainer({
+    cacheLfChanges(userId, changes);
+    saveLfProfile(userId, changes, db).catch(err => console.error('[LF Profile Save Error]', err?.message || err));
+    await interaction.reply(buildContainer({
       title: 'Profile Saved',
-      description: 'Your LF Card profile details have been saved privately.'
+      description: 'Your LF Card profile details have been saved privately.',
+      ephemeral: true
     }));
     return true;
   }
@@ -1295,10 +1314,14 @@ async function handleLfModal(interaction, db) {
     const animeQuery = interaction.fields.getTextInputValue('lf_anime').trim();
     const charQuery = interaction.fields.getTextInputValue('lf_char').trim();
 
-    const [animeMatch, charMatch] = await Promise.all([
-      searchAniListAnime(animeQuery),
-      searchAniListCharacter(charQuery)
-    ]);
+    const [animeMatch, charMatch] = await withTimeout(
+      Promise.all([
+        searchAniListAnime(animeQuery),
+        searchAniListCharacter(charQuery)
+      ]),
+      1800,
+      'AniList quick search'
+    ).catch(() => [null, null]);
 
     const animeName = animeMatch?.name || animeQuery;
     const animeImage = animeMatch?.imageUrl || '';
@@ -1320,15 +1343,19 @@ async function handleLfModal(interaction, db) {
       new ButtonBuilder().setCustomId(`lf_cancel_${token}`).setLabel('Cancel').setStyle(ButtonStyle.Danger)
     );
 
-    await interaction.editReply(buildContainer({
-      title: 'AniList Matches',
-      description:
+    const embed = new EmbedBuilder()
+      .setColor(0xff5ca8)
+      .setTitle('AniList Matches')
+      .setDescription(
         `• **Favorite Anime:** ${animeName}${animeMatch ? '' : ' *(no cover found)*'}\n` +
         `• **Favorite Character:** ${charName}${charMatch ? '' : ' *(no image found)*'}\n\n` +
-        `Click **Confirm** to save both to your LF Card.`,
-      imageUrl: charImage || animeImage || null,
-      components: [row]
-    }));
+        `Click **Confirm** to save both to your LF Card.`
+      );
+    if (charImage || animeImage) {
+      embed.setImage(charImage || animeImage);
+    }
+
+    await interaction.reply({ embeds: [embed], components: [row], flags: MessageFlags.Ephemeral });
     return true;
   }
 
@@ -1336,9 +1363,16 @@ async function handleLfModal(interaction, db) {
   } catch (err) {
     console.error('[LF Modal Error]', err?.message || err);
     if (isHopeless(err)) return true;
-    await interaction.editReply(buildContainer({
-      description: LF_ERROR_TEXT
-    })).catch(() => interaction.editReply({ content: LF_ERROR_TEXT }).catch(() => {}));
+    if (interaction.deferred || interaction.replied) {
+      await interaction.editReply({
+        content: 'Something went wrong while saving your LF Card. Please try again.'
+      }).catch(() => {});
+    } else {
+      await interaction.reply({
+        content: 'Something went wrong while saving your LF Card. Please try again.',
+        flags: MessageFlags.Ephemeral
+      }).catch(() => {});
+    }
     return true;
   }
 }
@@ -1347,28 +1381,22 @@ async function handleLfSelect(interaction, db) {
   if (interaction.customId !== 'lf_select_bestie') return false;
   const userId = interaction.user.id;
   const selectedId = interaction.values?.[0];
-  await interaction.deferUpdate();
 
   if (!selectedId || selectedId === userId) {
-    await interaction.followUp(buildContainer({ description: 'Please choose someone else as your Bestie.', ephemeral: true }));
+    await interaction.reply(buildContainer({ description: 'Please choose someone else as your Bestie.', ephemeral: true }));
     return true;
   }
 
   const target = interaction.guild?.members.cache.get(selectedId) || await interaction.guild?.members.fetch(selectedId).catch(() => null);
   if (target?.user?.bot) {
-    await interaction.followUp(buildContainer({ description: 'You cannot select a bot as your Bestie.', ephemeral: true }));
+    await interaction.reply(buildContainer({ description: 'You cannot select a bot as your Bestie.', ephemeral: true }));
     return true;
   }
 
-  try {
-    await saveLfProfile(userId, { bestieId: selectedId }, db);
-  } catch (err) {
-    console.error('[LF Bestie Error]', err?.message || err);
-    await interaction.followUp(buildContainer({ description: LF_ERROR_TEXT, ephemeral: true })).catch(() => {});
-    return true;
-  }
+  cacheLfChanges(userId, { bestieId: selectedId });
+  saveLfProfile(userId, { bestieId: selectedId }, db).catch(err => console.error('[LF Bestie Error]', err?.message || err));
 
-  await interaction.editReply(buildContainer({
+  await interaction.update(buildContainer({
     title: 'Bestie Updated',
     description: `Your LF Card Bestie is now <@${selectedId}>.`
   }));
