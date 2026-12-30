@@ -41,6 +41,7 @@ let GIFEncoder = null;
 try { GIFEncoder = require('gif-encoder-2'); } catch (e) {}
 const { getUserLevelData } = require('./leveling-feature');
 const { loadUserFixedStats, fixedAuraCache, fixedIqCache } = require('./fixed-stats-feature');
+const { isHopeless } = require('./discord-limits');
 
 const MASTER_USER_ID = '1013822181379162142';
 const LF_SETUP_CHANNEL_ID = '1586459263843438632';
@@ -96,12 +97,15 @@ const CARD_FONT = 'DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
 const lfCache = new Map();
 const pendingSelections = new Map();
 const lfViewCooldowns = new Map();
+// Members whose card is being drawn, so spamming <lf or Preview can't pile up
+const drawingFor = new Set();
 let lfSaveCount = 0;
 
 const LF_DB_TIMEOUT_MS = 8000;
 // Modals must be opened within 3s of the click and cannot be deferred first
 const LF_MODAL_READ_TIMEOUT_MS = 2500;
 const LF_PREVIEW_TIMEOUT_MS = 12000;
+const LF_STATS_TIMEOUT_MS = 4000;
 const ANILIST_TIMEOUT_MS = 3000;
 
 // Firestore retries internally for up to 10 minutes, so never await it unbounded
@@ -256,6 +260,12 @@ async function getLfProfile(userId, db = null, timeoutMs = LF_DB_TIMEOUT_MS) {
   return withTimeout(load(), timeoutMs, 'LF profile read');
 }
 
+// Shows a change right away, but only on top of a card that is already loaded. Caching the
+// change alone would make the rest of the member's card look empty until the next restart.
+function cacheLfChanges(userId, changes) {
+  if (lfCache.has(userId)) lfCache.set(userId, { ...lfCache.get(userId), ...changes });
+}
+
 // Writes only the changed fields. Throws if the save fails or cannot be confirmed in time.
 async function saveLfProfile(userId, changes, db = null) {
   const patch = { ...changes };
@@ -268,7 +278,8 @@ async function saveLfProfile(userId, changes, db = null) {
       }, { merge: true });
     }
     lfSaveCount++;
-    lfCache.set(userId, { ...(lfCache.get(userId) || defaultLfProfile(userId)), ...patch });
+    if (!db && !lfCache.has(userId)) lfCache.set(userId, defaultLfProfile(userId));
+    cacheLfChanges(userId, patch);
   };
   await withTimeout(save(), LF_DB_TIMEOUT_MS, 'LF profile save');
 }
@@ -470,7 +481,15 @@ async function generateLfCard(member, profile, guild, db) {
   ctx.restore();
 
   // Fetch live stats: Level (check highest Level X+ role too), Highest Role, Aura, IQ
-  const levelData = await getUserLevelData(member.id, member.user.username, db);
+  // The card is still worth showing without these, so don't fail or wait long for them
+  const optional = (promise, label) => withTimeout(promise, LF_STATS_TIMEOUT_MS, label).catch(err => {
+    console.error('[LF Stats Error]', err?.message || err);
+    return null;
+  });
+  const [levelData, stats] = await Promise.all([
+    optional(getUserLevelData(member.id, member.user.username, db), 'Level read'),
+    optional(loadUserFixedStats(db, member.id), 'Aura/IQ read')
+  ]);
   let roleLevelNum = 0;
   let roleLevelDisplay = '';
   if (member.roles?.cache) {
@@ -485,10 +504,9 @@ async function generateLfCard(member, profile, guild, db) {
       }
     }
   }
-  const numericLevel = levelData.level || 1;
-  const displayLevel = roleLevelNum > numericLevel ? roleLevelDisplay : `${numericLevel}`;
+  const numericLevel = levelData ? levelData.level || 1 : 0;
+  const displayLevel = roleLevelNum > numericLevel ? roleLevelDisplay : `${numericLevel || '?'}`;
 
-  const stats = await loadUserFixedStats(db, member.id);
   const rawAura = stats?.fixedAura ?? fixedAuraCache.get(member.id) ?? stats?.lastAura;
   const cachedIq = fixedIqCache.get(member.id);
   const rawIq = stats?.fixedIq?.score ?? (cachedIq && typeof cachedIq === 'object' ? cachedIq.score : cachedIq) ?? stats?.lastIq;
@@ -676,6 +694,7 @@ async function handleLfCommand(message, client, db, sendContainer) {
     return await runLfCommand(message, client, db, sendContainer);
   } catch (err) {
     console.error('[LF Command Error]', err?.message || err);
+    if (isHopeless(err)) return true;
     await sendContainer(message, 'Something went wrong with your LF Card. If you were changing it, it may not have been saved. Please try again in a minute.').catch(() => {});
     return true;
   }
@@ -1000,10 +1019,20 @@ async function runLfCommand(message, client, db, sendContainer) {
       }
     }
 
-    if (message.channel.sendTyping) message.channel.sendTyping().catch(() => {});
-    const { buffer, ext } = await generateLfCard(targetMember, targetProfile, message.guild, db);
-    const attachment = new AttachmentBuilder(buffer, { name: `lf_${targetMember.id}.${ext}` });
-    await message.reply({ files: [attachment] });
+    if (drawingFor.has(`lf_${authorId}`)) return true;
+    drawingFor.add(`lf_${authorId}`);
+    try {
+      if (message.channel.sendTyping) message.channel.sendTyping().catch(() => {});
+      const { buffer, ext } = await withTimeout(
+        generateLfCard(targetMember, targetProfile, message.guild, db),
+        LF_PREVIEW_TIMEOUT_MS,
+        'LF card'
+      );
+      const attachment = new AttachmentBuilder(buffer, { name: `lf_${targetMember.id}.${ext}` });
+      await message.reply({ files: [attachment] });
+    } finally {
+      drawingFor.delete(`lf_${authorId}`);
+    }
     return true;
   }
 
@@ -1015,6 +1044,8 @@ async function handleLfButton(interaction, db) {
     return await runLfButton(interaction, db);
   } catch (err) {
     console.error('[LF Button Error]', err?.message || err);
+    // The click has expired or Discord is limiting us, so another reply would fail too
+    if (isHopeless(err)) return true;
     const id = interaction.customId || '';
     const isRead = id.startsWith('lf_open_');
     const payload = buildContainer({
@@ -1047,7 +1078,7 @@ async function runLfButton(interaction, db) {
     const profile = lfCache.get(userId) || {};
     if (!lfCache.has(userId)) getLfProfile(userId, db).catch(() => {});
     const modal = new ModalBuilder()
-      .setCustomId('lf_modal_profile')
+      .setCustomId(lfCache.has(userId) ? 'lf_modal_profile' : 'lf_modal_profile_blank')
       .setTitle('Edit Your Lifestyle Card')
       .addComponents(
         new ActionRowBuilder().addComponents(
@@ -1148,8 +1179,13 @@ async function runLfButton(interaction, db) {
 
   // Ephemeral Preview
   if (id === 'lf_preview') {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    if (drawingFor.has(userId)) {
+      await interaction.reply(buildContainer({ description: 'Your card is still being drawn, one moment.', ephemeral: true }));
+      return true;
+    }
+    drawingFor.add(userId);
     try {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const profile = await getLfProfile(userId, db, LF_MODAL_READ_TIMEOUT_MS);
       if (!isLfComplete(profile)) {
         await interaction.editReply({
@@ -1169,9 +1205,12 @@ async function runLfButton(interaction, db) {
       await interaction.editReply({ files: [attachment] });
     } catch (err) {
       console.error('[LF Preview Error]', err?.message || err);
+      if (isHopeless(err)) return true;
       await interaction.editReply({
         content: 'Could not generate your LF Card preview right now. Please try again.'
       }).catch(() => {});
+    } finally {
+      drawingFor.delete(userId);
     }
     return true;
   }
@@ -1205,19 +1244,6 @@ async function runLfButton(interaction, db) {
       return true;
     }
 
-    lfCache.set(pending.userId, {
-      ...(lfCache.get(pending.userId) || defaultLfProfile(pending.userId)),
-      ...(pending.type === 'both'
-        ? {
-            animeName: pending.animeName,
-            animeImage: pending.animeImage,
-            charName: pending.charName,
-            charImage: pending.charImage
-          }
-        : pending.type === 'anime'
-          ? { animeName: pending.name, animeImage: pending.imageUrl }
-          : { charName: pending.name, charImage: pending.imageUrl })
-    });
     const savePatch = pending.type === 'both'
       ? {
           animeName: pending.animeName,
@@ -1228,6 +1254,7 @@ async function runLfButton(interaction, db) {
       : pending.type === 'anime'
         ? { animeName: pending.name, animeImage: pending.imageUrl }
         : { charName: pending.name, charImage: pending.imageUrl };
+    cacheLfChanges(pending.userId, savePatch);
     saveLfProfile(pending.userId, savePatch, db).catch(err => console.error('[LF Confirm Save Error]', err?.message || err));
 
     const savedDesc = pending.type === 'both'
@@ -1258,7 +1285,7 @@ async function handleLfModal(interaction, db) {
   try {
   const userId = interaction.user.id;
 
-  if (id === 'lf_modal_profile') {
+  if (id === 'lf_modal_profile' || id === 'lf_modal_profile_blank') {
     const changes = {};
     changes.name = interaction.fields.getTextInputValue('lf_name').trim().slice(0, 30);
     changes.bio = interaction.fields.getTextInputValue('lf_bio').trim().slice(0, 140);
@@ -1270,9 +1297,10 @@ async function handleLfModal(interaction, db) {
     const rawRegion = interaction.fields.getTextInputValue('lf_region').trim();
     if (rawRegion) changes.continent = rawRegion.slice(0, 24);
     const rawInfo = interaction.fields.getTextInputValue('lf_info').trim();
-    changes.specialInfo = rawInfo.slice(0, 60);
+    // An empty box only means "remove it" if the form showed what was saved
+    if (rawInfo || id === 'lf_modal_profile') changes.specialInfo = rawInfo.slice(0, 60);
 
-    lfCache.set(userId, { ...(lfCache.get(userId) || defaultLfProfile(userId)), ...changes });
+    cacheLfChanges(userId, changes);
     saveLfProfile(userId, changes, db).catch(err => console.error('[LF Profile Save Error]', err?.message || err));
     await interaction.reply(buildContainer({
       title: 'Profile Saved',
@@ -1334,6 +1362,7 @@ async function handleLfModal(interaction, db) {
   return false;
   } catch (err) {
     console.error('[LF Modal Error]', err?.message || err);
+    if (isHopeless(err)) return true;
     if (interaction.deferred || interaction.replied) {
       await interaction.editReply({
         content: 'Something went wrong while saving your LF Card. Please try again.'
@@ -1364,7 +1393,7 @@ async function handleLfSelect(interaction, db) {
     return true;
   }
 
-  lfCache.set(userId, { ...(lfCache.get(userId) || defaultLfProfile(userId)), bestieId: selectedId });
+  cacheLfChanges(userId, { bestieId: selectedId });
   saveLfProfile(userId, { bestieId: selectedId }, db).catch(err => console.error('[LF Bestie Error]', err?.message || err));
 
   await interaction.update(buildContainer({

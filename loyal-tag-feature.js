@@ -136,11 +136,24 @@ function hasServerTag(member, explicitClan = null) {
   return false;
 }
 
+const ROLE_PAUSE_MS = 10 * 60 * 1000;
+let rolePausedUntil = 0;
+// Members whose role is being changed right now. One message triggers two syncs.
+const syncingMembers = new Set();
+
+// If Discord refuses once it will refuse for everyone, so take a break instead of retrying on every message
+function pauseIfRefused(err) {
+  if (err?.status !== 403) return;
+  rolePausedUntil = Date.now() + ROLE_PAUSE_MS;
+  console.error('[Loyal System] Not allowed to change the Loyal role. Move the bot role above it. Trying again in 10 minutes.');
+}
+
 /**
  * Syncs the Loyal role for a single member
  */
 async function syncMemberLoyalRole(member, explicitClan = null) {
   if (!member || !member.guild || member.user?.bot) return;
+  if (Date.now() < rolePausedUntil || syncingMembers.has(member.id)) return;
 
   const guild = member.guild;
   let loyalRole = guild.roles.cache.get(LOYAL_ROLE_ID) ||
@@ -156,21 +169,27 @@ async function syncMemberLoyalRole(member, explicitClan = null) {
   const userHasTag = hasServerTag(member, explicitClan);
   const currentlyHasRole = member.roles.cache.has(loyalRole.id);
 
-  if (userHasTag && !currentlyHasRole) {
+  if (userHasTag === currentlyHasRole) return;
+
+  syncingMembers.add(member.id);
+  if (userHasTag) {
     try {
       await member.roles.add(loyalRole, 'AniPedia Loyal Tag Auto-Assign');
       console.log(`[Loyal System] Auto-assigned Loyal role to ${member.user.tag} (${member.id})`);
     } catch (err) {
       console.error(`[Loyal System] Failed to assign Loyal role to ${member.user.tag}:`, err.message);
+      pauseIfRefused(err);
     }
-  } else if (!userHasTag && currentlyHasRole) {
+  } else {
     try {
       await member.roles.remove(loyalRole, 'AniPedia Loyal Tag Auto-Revoke (tag removed)');
       console.log(`[Loyal System] Auto-revoked Loyal role from ${member.user.tag} (${member.id})`);
     } catch (err) {
       console.error(`[Loyal System] Failed to revoke Loyal role from ${member.user.tag}:`, err.message);
+      pauseIfRefused(err);
     }
   }
+  syncingMembers.delete(member.id);
 }
 
 /**
@@ -195,15 +214,16 @@ async function sweepAllMembersLoyalRole(client) {
       let revokedCount = 0;
 
       for (const member of members.values()) {
+        if (Date.now() < rolePausedUntil) break;
         if (member.user?.bot) continue;
         const userHasTag = hasServerTag(member);
         const currentlyHasRole = member.roles.cache.has(loyalRole.id);
 
         if (userHasTag && !currentlyHasRole) {
-          await member.roles.add(loyalRole, 'AniPedia Loyal Tag Startup Sync').catch(() => {});
+          await member.roles.add(loyalRole, 'AniPedia Loyal Tag Startup Sync').catch(pauseIfRefused);
           assignedCount++;
         } else if (!userHasTag && currentlyHasRole) {
-          await member.roles.remove(loyalRole, 'AniPedia Loyal Tag Startup Sync (No Tag)').catch(() => {});
+          await member.roles.remove(loyalRole, 'AniPedia Loyal Tag Startup Sync (No Tag)').catch(pauseIfRefused);
           revokedCount++;
         }
       }

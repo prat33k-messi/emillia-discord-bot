@@ -15,6 +15,7 @@ const { handleLfCommand, handleLfButton, handleLfModal, handleLfSelect } = requi
 const { initBumpFeature, handleBumpMessage, handleBumpCheckCommand, BUMP_CHANNEL_ID } = require('./bump-feature');
 const { initBlacklistFeature, handleBlacklistedWords, handleBlacklistCommand } = require('./blacklist-feature');
 const { isUserBanned } = require('./ban-check');
+const { restOptions, isHopeless } = require('./discord-limits');
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
@@ -72,6 +73,7 @@ const client = new Client({
   ],
   // members can put their own text in some replies, so never let it ping @everyone
   allowedMentions: { parse: ['users', 'roles'], repliedUser: true },
+  rest: restOptions,
 });
 
 client.on('error', (err) => console.error('[Discord Client Error]', err));
@@ -1258,6 +1260,7 @@ async function sendContainer(target, contentOrOptions, legacyOptions = {}) {
       return await target.send(payload);
     }
   } catch (err) {
+    if (isHopeless(err)) throw err;
     console.error("Failed to send Container V2, falling back to embed:", err);
     const fallback = new EmbedBuilder();
     if (opts.title) fallback.setTitle(opts.title);
@@ -1448,11 +1451,22 @@ async function getModEmojis(guild) {
 }
 
 let cachedAikoEmojis = { aiko1: '', aiko2: '', aiko3: '', url1: '', url2: '', url3: '' };
+const EMOJI_RETRY_MS = 60 * 60 * 1000;
+let emojiLookup = null;
+let emojiLookupAt = 0;
 
+// A lookup takes up to 9 requests, so if an emoji is missing only try again once an hour
 async function getAikoEmojis(guild) {
-  if (cachedAikoEmojis.aiko1 && cachedAikoEmojis.aiko2 && cachedAikoEmojis.aiko3) {
-    return { ...cachedAikoEmojis, url1: '', url2: '', url3: '' };
+  const allFound = cachedAikoEmojis.aiko1 && cachedAikoEmojis.aiko2 && cachedAikoEmojis.aiko3;
+  if (!allFound && Date.now() - emojiLookupAt > EMOJI_RETRY_MS) {
+    emojiLookupAt = Date.now();
+    emojiLookup = findAikoEmojis(guild).catch(err => console.error('Error finding Aiko emojis:', err));
   }
+  await emojiLookup;
+  return { ...cachedAikoEmojis };
+}
+
+async function findAikoEmojis(guild) {
 
   let aiko1 = cachedAikoEmojis.aiko1 || '';
   let aiko2 = cachedAikoEmojis.aiko2 || '';
@@ -4496,6 +4510,7 @@ async function syncWarnedRoleChannelOverwrites(guild) {
   try {
     const warnedRole = await getOrCreateWarnedRole(guild);
     if (!warnedRole) return;
+    let refused = 0;
 
     for (const channel of guild.channels.cache.values()) {
       if (!channel.isTextBased() && channel.type !== ChannelType.GuildCategory && !channel.isVoiceBased()) continue;
@@ -4517,7 +4532,12 @@ async function syncWarnedRoleChannelOverwrites(guild) {
           UseExternalStickers: false
         }, { reason: 'Automated Warned role restrictions' }).catch(err => {
           console.warn(`Could not set Warned overwrite on channel ${channel.name}:`, err.message);
+          if (isHopeless(err)) refused++;
         });
+        if (refused >= 3) {
+          console.warn('Stopped the Warned role sync: the bot is missing permissions.');
+          return;
+        }
       }
     }
   } catch (err) {
@@ -9433,6 +9453,7 @@ client.on('voiceStateUpdate', (oldState, newState) => {
 client.on('error', err => console.error('[Discord Client Error]', err?.message || err));
 client.on('shardError', err => console.error('[Discord Shard Error]', err?.message || err));
 client.on('shardDisconnect', (ev, id) => console.warn('[Discord Shard Disconnect]', id, ev?.code, ev?.reason));
+client.rest.on('invalidRequestWarning', info => console.warn(`[Discord Limits] ${info.count} rejected requests in the last 10 minutes. Discord blocks the IP at 10,000.`));
 client.rest.on('rateLimited', info => console.warn('[Discord REST RateLimited]', info?.route, info?.retryAfter));
 client.on('debug', msg => {
   if (/429|rate|limit|gateway|identify|session|ready|error|close|ws/i.test(msg)) {
