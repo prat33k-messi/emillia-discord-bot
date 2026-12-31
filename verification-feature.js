@@ -9,7 +9,7 @@ const {
 } = require('discord.js');
 
 // Same address the portal itself uses
-const PORTAL_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'https://emillia-discord-bot.onrender.com').replace(/\/+$/, '');
+const PORTAL_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'https://emillia-discord-bot-sg.onrender.com').replace(/\/+$/, '');
 
 const CHALLENGE_ITEMS = [
   { name: 'Coffee Cup', emoji: '☕' },
