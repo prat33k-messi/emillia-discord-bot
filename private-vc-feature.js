@@ -205,8 +205,8 @@ function buildControlPanel(channelId, state) {
     description:
       `Owner: <@${state.ownerId}>\n` +
       `Mode: **${isPrivate ? 'Private' : 'Public'}** | Chill: **${state.muteAll ? 'Muted All' : 'Open'}**${statusLine}\n\n` +
-      `When **Private**, clicking this VC (or running \`<joinvc @you\`) sends an Allow/Deny join request here.\n` +
-      `Type \`<buttonvc\` inside this VC chat anytime to bring this panel back to the bottom. Deletes 10s after owner leaves.`,
+      `Type \`<buttonvc\` command inside this VC chat to bring this panel back.\n` +
+      `Deletes 10 seconds after owner leaves.`,
     footer: 'AniPedia Nitro Private VC',
     components: [row1, row2, row3]
   });
