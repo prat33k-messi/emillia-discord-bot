@@ -512,13 +512,10 @@ async function handlePrivateVcCommand(message, sendContainer, db = null) {
   const customName = parts.slice(1).join(' ').trim().slice(0, 60);
 
   try {
-    const { newVc, moved } = await createPrivateVcForMember(guild, message.member, customName, db);
-    const moveNote = moved
-      ? `You have been moved into <#${newVc.id}>.`
-      : `Join <#${newVc.id}> now *(tip: join any VC or <#${NITRO_VC_HUB_ID}> before running \`<privatevc\` to be moved automatically)*.`;
+    const { newVc } = await createPrivateVcForMember(guild, message.member, customName, db);
     await sendContainer(
       message,
-      `Your private voice channel has been created: <#${newVc.id}>.\n${moveNote}\nIt will delete 10 seconds after you leave (unless you transfer ownership).`
+      `<#${newVc.id}> is your private VC.\nJoin <#${newVc.id}> to find out more commands.\nThe VC will delete in 10 seconds after you leave unless you transfer ownership.`
     );
   } catch (err) {
     console.error('[PrivateVC] Failed to create VC:', err);

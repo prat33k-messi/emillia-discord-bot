@@ -744,13 +744,48 @@ async function runLfCommand(message, client, db, sendContainer) {
       new ButtonBuilder().setCustomId('lf_open_prefs').setLabel('DMs & Theme').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_preview').setLabel('Preview LF Card').setStyle(ButtonStyle.Success)
     );
-    await sendContainer(targetCh, {
-      description:
-        `Create Your AniPedia Lifestyle Card\n\n` +
-        `Use the buttons below to set your LF card.\n` +
-        `When you are done, run \`<lf\` to display your card.`,
-      components: [row1]
-    });
+
+    const attached = message.attachments?.first();
+    if (attached && attached.contentType?.startsWith('image/')) {
+      const container = new ContainerBuilder();
+      const files = [];
+      let mediaUrl = attached.url;
+      try {
+        const res = await fetch(attached.url);
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          files.push(new AttachmentBuilder(buf, { name: 'lf_showcase.png' }));
+          mediaUrl = 'attachment://lf_showcase.png';
+        }
+      } catch (e) {}
+
+      container.addMediaGalleryComponents(
+        new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL(mediaUrl))
+      );
+      container.addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `Create Your AniPedia Lifestyle Card\n\n` +
+          `Use the buttons below to set your LF card.\n` +
+          `When you are done, run \`<lf\` to display your card.`
+        )
+      );
+      container.addSeparatorComponents(new SeparatorBuilder());
+      container.addActionRowComponents(row1);
+
+      await targetCh.send({
+        components: [container],
+        files,
+        flags: MessageFlags.IsComponentsV2
+      });
+    } else {
+      await sendContainer(targetCh, {
+        description:
+          `Create Your AniPedia Lifestyle Card\n\n` +
+          `Use the buttons below to set your LF card.\n` +
+          `When you are done, run \`<lf\` to display your card.`,
+        components: [row1]
+      });
+    }
     if (targetCh !== message.channel) {
       await sendContainer(message, `Posted interactive LF setup panel in <#${targetCh.id}>.`);
     }
