@@ -1,6 +1,6 @@
 const { createVerificationPanelPayload, handleVerificationButton, handleChallengeButton, handleStaffApprovalButton } = require('./verification-feature');
 const { handleAntiSpam } = require('./antispam-feature');
-const { getMemberLevelBoost, rollAuraPercent, buildAuraActionRow, buildIqActionRow, loadUserFixedStats, handleFixedStatsButton, resetAllFixedStats, resetFixedAura, resetFixedIq, fixedAuraCache, fixedIqCache } = require('./fixed-stats-feature');
+const { getMemberLevelBoost, rollAuraPercent, buildAuraActionRow, buildIqActionRow, buildBestieActionRow, loadFixedBestie, loadUserFixedStats, handleFixedStatsButton, resetAllFixedStats, resetFixedAura, resetFixedIq, fixedAuraCache, fixedIqCache } = require('./fixed-stats-feature');
 const { initInviteTracker, trackMemberJoin, checkAndRevokeUserInvites, getInviteReportForUser, buildInviteReportEmbed } = require('./invite-feature');
 const { initMusic, handlePlayCommand, handleLockUpcoming, handleUnlockUpcoming, sendAikoMusicMenu, handleAikoMusicSelect, handleMusicButton, handleOtherMusicCommands, optimizeVoiceChannelBitrate } = require('./music-feature');
 const { initVerificationPortal } = require('./verification-portal');
@@ -2967,23 +2967,16 @@ async function buildAuraPayload(targetMember, guild, authorId = null) {
 
   const { purpFlames } = await getBestieEmojis(guild || targetMember.guild);
   const cursiveText = toCursiveDigits(Math.round(auraPercent)) + '%';
+  const displayName = targetMember.displayName || targetMember.user.username;
 
-  let footerText = `${toSmallCaps('AniPedia Compatibility')} • ${toSmallCaps('Rarity')}: ${rarityText}`;
-  if (boostPercent > 0 && !isFixed) {
-    footerText += ` • ⚡ ${levelRoleName} Boost (+${boostPercent}%)`;
-  }
-
-  const embed = new EmbedBuilder()
-    .setColor(tier.embedColor)
-    .setAuthor({
-      name: `${toSmallCaps('Aura of')} ${targetMember.displayName || targetMember.user.username}`,
-      iconURL: targetMember.user.displayAvatarURL({ dynamic: true })
-    })
-    .setDescription(`${purpFlames} ${cursiveText} ${purpFlames}`)
-    .setFooter({ text: footerText })
-    .setImage('attachment://aura.png');
-
-  const payload = { embeds: [embed], files: [attachment] };
+  const container = new ContainerBuilder()
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`**Aura of ${displayName}**\n${purpFlames} ${cursiveText} ${purpFlames}`)
+    )
+    .addMediaGalleryComponents(
+      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL('attachment://aura.png'))
+    )
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent('-# AniPedia Aura'));
 
   if (isSelf) {
     if (db) {
@@ -2993,10 +2986,15 @@ async function buildAuraPayload(targetMember, guild, authorId = null) {
       }, { merge: true }).catch(() => {});
     }
     const actionRow = buildAuraActionRow(targetMember.id, auraPercent, isFixed);
-    payload.components = [actionRow];
+    container.addSeparatorComponents(new SeparatorBuilder());
+    container.addActionRowComponents(actionRow);
   }
 
-  return payload;
+  return {
+    components: [container],
+    files: [attachment],
+    flags: MessageFlags.IsComponentsV2
+  };
 }
 
 /* oldRollAuraPercent
@@ -3406,7 +3404,10 @@ function rollBestiePercent() {
 }
 
 async function buildBestiePayload(authorMember, targetMember, guild) {
-  const { percent: bestiePercent, rarity: rarityText } = rollBestiePercent();
+  const fixedScore = await loadFixedBestie(db, authorMember.id, targetMember.id);
+  const isFixed = typeof fixedScore === 'number';
+  const rolled = rollBestiePercent();
+  const bestiePercent = isFixed ? fixedScore : rolled.percent;
   const authorAvatarUrl = authorMember.user.displayAvatarURL({ extension: 'png', size: 512 });
   const targetAvatarUrl = targetMember.user.displayAvatarURL({ extension: 'png', size: 512 });
   const buffer = await generateBestieCard(authorAvatarUrl, targetAvatarUrl, bestiePercent);
@@ -3477,13 +3478,22 @@ async function buildBestiePayload(authorMember, targetMember, guild) {
   const tierMessage = pool[Math.floor(Math.random() * pool.length)];
 
   const leftTier = `${purpFlames} **${tierMessage}** ${purpFlames}`;
+  const actionRow = buildBestieActionRow(authorMember.id, targetMember.id, bestiePercent, isFixed);
 
-  const embed = new EmbedBuilder()
-    .setColor(0xBF5AF2)
-    .setDescription(leftTier)
-    .setFooter({ text: `${toSmallCaps('AniPedia Compatibility')} • ${toSmallCaps('Rarity')}: ${rarityText}` })
-    .setImage('attachment://besties.png');
-  return { embeds: [embed], files: [attachment] };
+  const container = new ContainerBuilder()
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(leftTier))
+    .addMediaGalleryComponents(
+      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL('attachment://besties.png'))
+    )
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent('-# AniPedia Bestie'))
+    .addSeparatorComponents(new SeparatorBuilder())
+    .addActionRowComponents(actionRow);
+
+  return {
+    components: [container],
+    files: [attachment],
+    flags: MessageFlags.IsComponentsV2
+  };
 }
 function dummyBestieRemove() { if (false) {
 
@@ -4136,12 +4146,12 @@ async function buildIqPayload(targetMember, guild, authorId = null) {
   const buffer = await generateIqCard(targetAvatarUrl, formattedName, tier, score, quote);
   const attachment = new AttachmentBuilder(buffer, { name: 'iq.png' });
 
-  const embed = new EmbedBuilder()
-    .setDescription(formattedQuote)
-    .setFooter({ text: `${toSmallCaps('AniPedia IQ Assessment')} • ${toSmallCaps(tier.rarity)}` })
-    .setImage('attachment://iq.png');
-
-  const payload = { embeds: [embed], files: [attachment] };
+  const container = new ContainerBuilder()
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent(formattedQuote))
+    .addMediaGalleryComponents(
+      new MediaGalleryBuilder().addItems(new MediaGalleryItemBuilder().setURL('attachment://iq.png'))
+    )
+    .addTextDisplayComponents(new TextDisplayBuilder().setContent('-# AniPedia IQ'));
 
   if (isSelf) {
     if (db) {
@@ -4151,10 +4161,15 @@ async function buildIqPayload(targetMember, guild, authorId = null) {
       }, { merge: true }).catch(() => {});
     }
     const actionRow = buildIqActionRow(targetMember.id, tier.tier, score, isFixed);
-    payload.components = [actionRow];
+    container.addSeparatorComponents(new SeparatorBuilder());
+    container.addActionRowComponents(actionRow);
   }
 
-  return payload;
+  return {
+    components: [container],
+    files: [attachment],
+    flags: MessageFlags.IsComponentsV2
+  };
 }
 
 async function sendAlertToCreator(client, username, nickname, guildName, channelName, content) {
@@ -8244,7 +8259,7 @@ client.on('interactionCreate', async (interaction) => {
       await handleChallengeButton(interaction, { getModEmojis, logToEmilliaLog });
       return;
     }
-    if (interaction.customId.startsWith('aura_') || interaction.customId.startsWith('iq_')) {
+    if (interaction.customId.startsWith('aura_') || interaction.customId.startsWith('iq_') || interaction.customId.startsWith('bestie_')) {
       const handled = await handleFixedStatsButton(interaction, db);
       if (handled) return;
     }

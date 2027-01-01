@@ -6,7 +6,7 @@
  * - Fix & Remove button controls with Firestore persistence
  */
 
-const { ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, TextDisplayBuilder, MessageFlags } = require('discord.js');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, TextDisplayBuilder, MediaGalleryBuilder, MediaGalleryItemBuilder, SeparatorBuilder, MessageFlags, ComponentType } = require('discord.js');
 
 function buildContainerPayload(text, ephemeral = true) {
   const container = new ContainerBuilder();
@@ -21,6 +21,46 @@ function buildContainerPayload(text, ephemeral = true) {
 // In-memory caches for instant response without database latency
 const fixedAuraCache = new Map();
 const fixedIqCache = new Map();
+const fixedBestieCache = new Map();
+
+function getBestiePairKey(id1, id2) {
+  return [String(id1), String(id2)].sort().join('_');
+}
+
+async function updateActionRowInMessage(interaction, updatedRow) {
+  const msg = interaction.message;
+  const isV2 = msg?.flags?.has(MessageFlags.IsComponentsV2);
+  const firstComp = msg?.components?.[0];
+  if (isV2 && firstComp && firstComp.type === ComponentType.Container && Array.isArray(firstComp.components)) {
+    const newContainer = new ContainerBuilder();
+    let replacedRow = false;
+    for (const child of firstComp.components) {
+      if (child.type === ComponentType.TextDisplay) {
+        newContainer.addTextDisplayComponents(new TextDisplayBuilder().setContent(child.content || ''));
+      } else if (child.type === ComponentType.MediaGallery && Array.isArray(child.items)) {
+        const gallery = new MediaGalleryBuilder();
+        for (const it of child.items) {
+          const url = it.media?.url || it.url;
+          if (url) gallery.addItems(new MediaGalleryItemBuilder().setURL(url));
+        }
+        newContainer.addMediaGalleryComponents(gallery);
+      } else if (child.type === ComponentType.Separator) {
+        newContainer.addSeparatorComponents(new SeparatorBuilder());
+      } else if (child.type === ComponentType.ActionRow) {
+        if (!replacedRow) {
+          newContainer.addActionRowComponents(updatedRow);
+          replacedRow = true;
+        }
+      }
+    }
+    if (!replacedRow) {
+      newContainer.addActionRowComponents(updatedRow);
+    }
+    await interaction.update({ components: [newContainer] }).catch(() => {});
+  } else {
+    await interaction.update({ components: [updatedRow] }).catch(() => {});
+  }
+}
 
 /**
  * Total Weight = 120,000
@@ -136,8 +176,7 @@ function buildAuraActionRow(authorId, score, isFixed) {
   } else {
     const fixBtn = new ButtonBuilder()
       .setCustomId(`aura_fix_${authorId}_${intScore}`)
-      .setLabel(`Fix Aura (${intScore}%)`)
-      .setEmoji('📌')
+      .setLabel('Fix Aura')
       .setStyle(ButtonStyle.Success);
 
     return new ActionRowBuilder().addComponents(fixBtn);
@@ -164,12 +203,53 @@ function buildIqActionRow(authorId, tierIndex, score, isFixed) {
   } else {
     const fixBtn = new ButtonBuilder()
       .setCustomId(`iq_fix_${authorId}_${tierIndex}_${intScore}`)
-      .setLabel(`Fix IQ (${intScore}%)`)
-      .setEmoji('📌')
+      .setLabel('Fix IQ')
       .setStyle(ButtonStyle.Success);
 
     return new ActionRowBuilder().addComponents(fixBtn);
   }
+}
+
+function buildBestieActionRow(authorId, targetId, score, isFixed) {
+  const intScore = Math.round(score);
+  if (isFixed) {
+    const lockBtn = new ButtonBuilder()
+      .setCustomId(`bestie_status_${authorId}_${targetId}`)
+      .setLabel(`Locked at ${intScore}%`)
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(true);
+
+    const removeBtn = new ButtonBuilder()
+      .setCustomId(`bestie_remove_${authorId}_${targetId}`)
+      .setLabel('Remove / Roll Random')
+      .setStyle(ButtonStyle.Danger);
+
+    return new ActionRowBuilder().addComponents(lockBtn, removeBtn);
+  } else {
+    const fixBtn = new ButtonBuilder()
+      .setCustomId(`bestie_fix_${authorId}_${targetId}_${intScore}`)
+      .setLabel('Fix Bestie')
+      .setStyle(ButtonStyle.Success);
+
+    return new ActionRowBuilder().addComponents(fixBtn);
+  }
+}
+
+async function loadFixedBestie(db, id1, id2) {
+  const pairKey = getBestiePairKey(id1, id2);
+  if (fixedBestieCache.has(pairKey)) return fixedBestieCache.get(pairKey);
+  if (!db) return null;
+  try {
+    const doc = await db.collection('user_fixed_besties').doc(pairKey).get();
+    if (doc.exists) {
+      const score = doc.data()?.fixedBestie;
+      if (typeof score === 'number') {
+        fixedBestieCache.set(pairKey, score);
+        return score;
+      }
+    }
+  } catch (err) {}
+  return null;
 }
 
 async function loadUserFixedStats(db, userId) {
@@ -213,7 +293,7 @@ async function handleFixedStatsButton(interaction, db) {
     }
 
     const updatedRow = buildAuraActionRow(userId, score, true);
-    await interaction.update({ components: [updatedRow] }).catch(() => {});
+    await updateActionRowInMessage(interaction, updatedRow);
     await interaction.followUp({ content: `📌 Your Aura has been permanently fixed at **${score}%**! Next time you run \`<aura\`, this score will always appear!`, ephemeral: true }).catch(() => {});
     return true;
   }
@@ -242,7 +322,7 @@ async function handleFixedStatsButton(interaction, db) {
       .setDisabled(true);
 
     const updatedRow = new ActionRowBuilder().addComponents(disabledBtn);
-    await interaction.update({ components: [updatedRow] }).catch(() => {});
+    await updateActionRowInMessage(interaction, updatedRow);
     await interaction.followUp({ content: "🔄 Your fixed Aura has been removed! Next time you run `<aura`, you will roll random scores again!", ephemeral: true }).catch(() => {});
     return true;
   }
@@ -270,7 +350,7 @@ async function handleFixedStatsButton(interaction, db) {
     }
 
     const updatedRow = buildIqActionRow(userId, tierIndex, score, true);
-    await interaction.update({ components: [updatedRow] }).catch(() => {});
+    await updateActionRowInMessage(interaction, updatedRow);
     await interaction.followUp({ content: `📌 Your IQ has been permanently fixed at **${score}%**! Next time you run \`<iq\`, this character and score will always appear!`, ephemeral: true }).catch(() => {});
     return true;
   }
@@ -299,8 +379,63 @@ async function handleFixedStatsButton(interaction, db) {
       .setDisabled(true);
 
     const updatedRow = new ActionRowBuilder().addComponents(disabledBtn);
-    await interaction.update({ components: [updatedRow] }).catch(() => {});
+    await updateActionRowInMessage(interaction, updatedRow);
     await interaction.followUp({ content: "🔄 Your fixed IQ has been removed! Next time you run `<iq`, you will roll random scores again!", ephemeral: true }).catch(() => {});
+    return true;
+  }
+
+  if (customId.startsWith('bestie_fix_')) {
+    const parts = customId.split('_');
+    const authorId = parts[2];
+    const targetId = parts[3];
+    const score = Math.round(parseFloat(parts[4]));
+
+    if (userId !== authorId && userId !== targetId) {
+      await interaction.reply(buildContainerPayload(`<@${userId}> • Only the users in this Bestie card can fix it!`, true)).catch(() => {});
+      return true;
+    }
+
+    const pairKey = getBestiePairKey(authorId, targetId);
+    fixedBestieCache.set(pairKey, score);
+    if (db) {
+      await db.collection('user_fixed_besties').doc(pairKey).set({
+        fixedBestie: score,
+        users: [authorId, targetId],
+        updatedAt: new Date()
+      }, { merge: true }).catch(err => console.error("Error saving fixed bestie:", err));
+    }
+
+    const updatedRow = buildBestieActionRow(authorId, targetId, score, true);
+    await updateActionRowInMessage(interaction, updatedRow);
+    await interaction.followUp({ content: `Your Bestie score has been fixed at **${score}%**!`, ephemeral: true }).catch(() => {});
+    return true;
+  }
+
+  if (customId.startsWith('bestie_remove_')) {
+    const parts = customId.split('_');
+    const authorId = parts[2];
+    const targetId = parts[3];
+
+    if (userId !== authorId && userId !== targetId) {
+      await interaction.reply(buildContainerPayload(`<@${userId}> • Only the users in this Bestie card can remove it!`, true)).catch(() => {});
+      return true;
+    }
+
+    const pairKey = getBestiePairKey(authorId, targetId);
+    fixedBestieCache.delete(pairKey);
+    if (db) {
+      await db.collection('user_fixed_besties').doc(pairKey).delete().catch(() => {});
+    }
+
+    const disabledBtn = new ButtonBuilder()
+      .setCustomId(`bestie_removed_${authorId}_${targetId}`)
+      .setLabel('Fixed Bestie Removed')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(true);
+
+    const updatedRow = new ActionRowBuilder().addComponents(disabledBtn);
+    await updateActionRowInMessage(interaction, updatedRow);
+    await interaction.followUp({ content: "Your fixed Bestie score has been removed! Next time you run `<bestie`, it will roll randomly again.", ephemeral: true }).catch(() => {});
     return true;
   }
 
@@ -390,6 +525,8 @@ module.exports = {
   rollAuraPercent,
   buildAuraActionRow,
   buildIqActionRow,
+  buildBestieActionRow,
+  loadFixedBestie,
   loadUserFixedStats,
   handleFixedStatsButton,
   resetFixedAura,
