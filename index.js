@@ -5724,10 +5724,20 @@ client.on('messageCreate', async (message) => {
         db.collection('afk').doc(message.author.id).delete().catch(() => {});
       }
 
-      const { verify } = await getModEmojis(message.guild);
       const durationStr = formatAfkDuration(timeSinceAfk);
+      const guildId = message.guild?.id || afkData.guildId;
+      const mentions = Array.isArray(afkData.mentions) ? afkData.mentions : [];
+      let pingedLine = '';
+      if (mentions.length > 0 && guildId) {
+        const recentPings = mentions.slice(-5).map(m => {
+          const name = m.authorName || (m.authorTag || '').split('#')[0] || `<@${m.authorId}>`;
+          const url = `https://discord.com/channels/${guildId}/${m.channelId}/${m.messageId}`;
+          return `${name} — [↗](${url})`;
+        });
+        pingedLine = `\nPinged by • ${recentPings.join(', ')}`;
+      }
 
-      const removeAfkDesc = `<@${message.author.id}> • Welcome back, I have removed your **AFK** (\`${durationStr}\`)`;
+      const removeAfkDesc = `<@${message.author.id}> • You are no longer AFK\nAFK for • **${durationStr}**${pingedLine}`;
 
       await replyContainer(message, removeAfkDesc).catch(() => {});
     }
@@ -5740,6 +5750,7 @@ client.on('messageCreate', async (message) => {
         if (!afkData.mentions) afkData.mentions = [];
         afkData.mentions.push({
           authorId: message.author.id,
+          authorName: message.member?.displayName || message.author.username,
           authorTag: message.author.tag,
           channelId: message.channel.id,
           messageId: message.id,
@@ -5757,7 +5768,7 @@ client.on('messageCreate', async (message) => {
           afkMentionCooldowns.set(mentionedId, Date.now());
           const afkSinceUnix = Math.floor(afkData.afkSince / 1000);
 
-          await replyContainer(message, `<@${mentionedId}> • ${toSmallCaps('is currently AFK')} — ${afkData.reason || 'No reason specified'} (<t:${afkSinceUnix}:R>)`).catch(() => {});
+          await replyContainer(message, `<@${mentionedId}> • is currently AFK — ${afkData.reason || 'No reason specified'} (<t:${afkSinceUnix}:R>)`).catch(() => {});
         }
       }
     }
@@ -7634,7 +7645,7 @@ client.on('messageCreate', async (message) => {
         }).catch(err => console.error("Error saving AFK to Firestore:", err));
       }
 
-      await replyContainer(message, `<@${message.author.id}> • ${toSmallCaps('You are now AFK')} — ${reason}`);
+      await replyContainer(message, `<@${message.author.id}> • You are now AFK — ${reason}`);
       return;
     }
 
@@ -8638,7 +8649,7 @@ client.on('interactionCreate', async (interaction) => {
         }).catch(err => console.error("Error saving AFK in slash to Firestore:", err));
       }
 
-      await replyContainer(interaction, `<@${user.id}> • ${toSmallCaps('You are now AFK')} — ${reason}`);
+      await replyContainer(interaction, `<@${user.id}> • You are now AFK — ${reason}`);
       return;
     }
 

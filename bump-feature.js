@@ -50,35 +50,28 @@ function scheduleBumpAlert(client, sendContainer, delayMs, db) {
       const channel = client.channels.cache.get(BUMP_CHANNEL_ID) || await client.channels.fetch(BUMP_CHANNEL_ID).catch(() => null);
       if (!channel) return;
 
-      const sword = getKatanaSwordEmoji(channel.guild, client);
-      const bumperMention = lastBumperId ? `<@${lastBumperId}>` : 'Nakama';
       const supervisorMention = `<@&${SUPERVISOR_ROLE_ID}>`;
 
       const katanaDescription =
-        `# ${sword} **ANIPEDIA BUMP DIRECTIVE** ${sword}\n` +
-        `> *The blade has rested for two hours. It is time to strike again and boost the sanctuary!*\n\n` +
-        `│ ୨୧・**Previous Bumper:** ${bumperMention}\n` +
-        `│ ୨୧・**Duty Assigned To:** ${supervisorMention} & Honorable Warriors\n` +
-        `│ ୨୧・**Action Required:** Execute \`/bump\` below\n\n` +
-        `🗡️ **Unsheathe your sword and run \`/bump\` now to elevate AniPedia to the top of Disboard!**`;
+        `**AniPedia Bump Directive**\n\n` +
+        `${supervisorMention}\n` +
+        `Execute \`/bump\` below.\n` +
+        `Use \`/bump\`.`;
 
       const bumpEmbed = new EmbedBuilder()
         .setColor(0xBF5AF2)
         .setDescription(katanaDescription)
-        .setFooter({ text: 'AniPedia Sanctuary • 2-Hour Katana Directive' })
+        .setFooter({ text: 'AniPedia Bump' })
         .setTimestamp();
 
       const bumpBtn = new ButtonBuilder()
         .setLabel('Disboard Server Page')
-        .setEmoji('🌐')
         .setStyle(ButtonStyle.Link)
         .setURL('https://disboard.org/server/1517882821673357312');
 
       const row = new ActionRowBuilder().addComponents(bumpBtn);
 
-      const pingContent = lastBumperId
-        ? `${bumperMention} ${supervisorMention} ⚔️ **Time to bump AniPedia!**`
-        : `${supervisorMention} ⚔️ **Time to bump AniPedia!**`;
+      const pingContent = supervisorMention;
 
       await sendContainer(channel, {
         content: pingContent,
@@ -208,23 +201,22 @@ async function handleBumpMessage(message, client, db, sendContainer) {
 
 async function handleBumpCheckCommand(message, sendContainer) {
   const now = Date.now();
-  const sword = getKatanaSwordEmoji(message.guild, message.client);
   const supervisorMention = `<@&${SUPERVISOR_ROLE_ID}>`;
 
   if (nextBumpTime && nextBumpTime > now) {
     const unix = Math.floor(nextBumpTime / 1000);
-    const bumperMention = lastBumperId ? `<@${lastBumperId}>` : 'None';
     await sendContainer(
       message,
-      `<@${message.author.id}> • ${sword} **Katana Bump Status**\n` +
-      `│ ୨୧・**Previous Bumper:** ${bumperMention}\n` +
-      `│ ୨୧・**Assigned Duty:** ${supervisorMention}\n` +
-      `│ ୨୧・**Next Strike:** Ready <t:${unix}:R> (<t:${unix}:t>) in <#${BUMP_CHANNEL_ID}>!`
+      `**AniPedia Bump Status**\n` +
+      `${supervisorMention}\n` +
+      `Next Bump: Ready <t:${unix}:R> (<t:${unix}:t>) in <#${BUMP_CHANNEL_ID}>.`
     );
   } else {
     await sendContainer(
       message,
-      `<@${message.author.id}> • 🗡️ **The blade is ready to strike right now!** Head over to <#${BUMP_CHANNEL_ID}> and type \`/bump\`! ${supervisorMention}`
+      `**AniPedia Bump Directive**\n` +
+      `${supervisorMention}\n` +
+      `Use \`/bump\` in <#${BUMP_CHANNEL_ID}>.`
     );
   }
 }
