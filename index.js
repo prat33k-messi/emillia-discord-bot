@@ -2767,8 +2767,8 @@ function getAuraTheme(percent) {
 }
 
 async function generateAuraCard(avatarUrl, auraPercent) {
-  const width = 840;
-  const height = 500;
+  const width = 600;
+  const height = 600;
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
   const radius = 28;
@@ -2800,12 +2800,7 @@ async function generateAuraCard(avatarUrl, auraPercent) {
   try {
     if (avatarUrl) {
       const avatarImg = await loadImage(avatarUrl);
-      const scale = Math.max(width / avatarImg.width, height / avatarImg.height);
-      const drawW = avatarImg.width * scale;
-      const drawH = avatarImg.height * scale;
-      const drawX = (width - drawW) / 2;
-      const drawY = (height - drawH) / 2;
-      ctx.drawImage(avatarImg, drawX, drawY, drawW, drawH);
+      ctx.drawImage(avatarImg, 0, 0, width, height);
     }
   } catch (err) {
     console.error("Failed to load avatar for aura card:", err);
@@ -3069,8 +3064,8 @@ async function buildAuraPayload(targetMember, guild, authorId = null) {
 */
 
 async function generateAvatarCard(avatarUrl) {
-  const width = 840;
-  const height = 500;
+  const width = 600;
+  const height = 600;
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
   const radius = 28;
@@ -3090,12 +3085,7 @@ async function generateAvatarCard(avatarUrl) {
   try {
     if (avatarUrl) {
       const avatarImg = await loadImage(avatarUrl);
-      const scale = Math.max(width / avatarImg.width, height / avatarImg.height);
-      const drawW = avatarImg.width * scale;
-      const drawH = avatarImg.height * scale;
-      const drawX = (width - drawW) / 2;
-      const drawY = (height - drawH) / 2;
-      ctx.drawImage(avatarImg, drawX, drawY, drawW, drawH);
+      ctx.drawImage(avatarImg, 0, 0, width, height);
     }
   } catch (err) {
     console.error("Failed to load avatar for avatar card:", err);
