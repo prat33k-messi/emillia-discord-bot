@@ -740,24 +740,16 @@ async function runLfCommand(message, client, db, sendContainer) {
     const row1 = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId('lf_open_profile').setLabel('Edit Profile').setStyle(ButtonStyle.Primary),
       new ButtonBuilder().setCustomId('lf_open_anime').setLabel('Set Anime & Char').setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId('lf_open_bestie').setLabel('Set Bestie').setStyle(ButtonStyle.Secondary)
-    );
-    const row2 = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('lf_open_bestie').setLabel('Set Bestie').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_open_prefs').setLabel('DMs & Theme').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId('lf_preview').setLabel('Preview LF Card').setStyle(ButtonStyle.Success)
     );
     await sendContainer(targetCh, {
       description:
-        `## Create Your AniPedia Lifestyle Card\n` +
-        `> *Set up your personal **LF Card** privately — nobody else can see your setup.*\n\n` +
-        `**• Edit Profile** — Name, Bio, Birthday, Region & Special Info\n` +
-        `**• Set Anime & Char** — Searches AniList automatically\n` +
-        `**• Set Bestie** — Pick your Bestie in 1 click\n` +
-        `**• DMs & Theme** — Choose Open/Closed DMs & Male/Female card theme\n` +
-        `**• Preview LF Card** — View your card privately anytime\n\n` +
-        `When you are done, run \`<lf\` in <#1568586444979703818> to display your card.`,
-      footer: 'AniPedia Lifestyle Card • Private Setup',
-      components: [row1, row2]
+        `Create Your AniPedia Lifestyle Card\n\n` +
+        `Use the buttons below to set your LF card.\n` +
+        `When you are done, run \`<lf\` to display your card.`,
+      components: [row1]
     });
     if (targetCh !== message.channel) {
       await sendContainer(message, `Posted interactive LF setup panel in <#${targetCh.id}>.`);
