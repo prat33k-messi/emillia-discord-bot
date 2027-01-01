@@ -5104,14 +5104,14 @@ async function executeClearWarnTemp(source, ctx, targetMember, reason) {
   const { dot } = await getModEmojis(guild);
 
   const clearEmbed = new EmbedBuilder()
-    .setTitle(`${toSmallCaps('Warning Restrictions Lifted')}`)
+    .setTitle('Warning Restrictions Lifted')
     .setDescription(
       `<@${targetMember.id}> — (${targetMember.user.username})\n` +
-      `${toSmallCaps('By')} • <@${user.id}>\n` +
-      `${toSmallCaps('Record')} • \`Level ${currentLevel} preserved (next warn: Level ${currentLevel + 1})\`\n` +
-      `${toSmallCaps('Reason')} • ${reason || 'No reason specified'}`
+      `By • <@${user.id}>\n` +
+      `This is a temporary lifting. Your next warn will be on Level ${currentLevel + 1} as per the rules.\n` +
+      `Reason • ${reason || 'No reason specified'}`
     )
-    .setFooter({ text: toSmallCaps('AniPedia'), iconURL: guild.iconURL() || client.user.displayAvatarURL() })
+    .setFooter({ text: 'AniPedia', iconURL: guild.iconURL() || client.user.displayAvatarURL() })
     .setTimestamp();
   if (url1) clearEmbed.setThumbnail(url1);
 
@@ -5149,6 +5149,23 @@ async function executeClearWarnPerm(source, ctx, targetMember, reason) {
 
   if (ctx.defer) await ctx.defer();
 
+  let state = null;
+  if (db) {
+    try {
+      const sDoc = await db.collection('user_warn_states').doc(targetMember.id).get();
+      if (sDoc.exists) state = sDoc.data();
+    } catch (e) {}
+  }
+
+  const currentLevel = state ? (state.currentLevel || 0) : 0;
+  if (currentLevel === 0 && (!state || !state.restrictionsActive)) {
+    const zeroEmbed = new EmbedBuilder()
+      .setDescription(`<@${targetMember.id}> has **0** active warning restrictions.`)
+      .setFooter({ text: 'AniPedia', iconURL: guild.iconURL() || client.user.displayAvatarURL() });
+    await sendContainer(replyFn, zeroEmbed);
+    return;
+  }
+
   await removeWarnMemberRestrictions(guild, targetMember);
 
   if (targetMember.communicationDisabledUntilTimestamp && targetMember.communicationDisabledUntilTimestamp > Date.now()) {
@@ -5159,13 +5176,6 @@ async function executeClearWarnPerm(source, ctx, targetMember, reason) {
     }
   }
 
-  let state = null;
-  if (db) {
-    try {
-      const sDoc = await db.collection('user_warn_states').doc(targetMember.id).get();
-      if (sDoc.exists) state = sDoc.data();
-    } catch (e) {}
-  }
   await restoreMemberOriginalNickname(targetMember, state?.originalNickname || null);
 
   if (db) {
@@ -5314,26 +5324,25 @@ async function executeWarns(source, ctx, targetMember) {
     return timeB - timeA;
   });
 
-  const totalWarnings = warnRecords.length;
+  const activeRecords = warnRecords.filter(w => w.status !== 'cleared' && w.status !== 'expired');
+  const totalWarnings = activeRecords.length;
 
-  if (totalWarnings === 0 && currentLevel === 0) {
+  if (totalWarnings === 0) {
     const cleanEmbed = new EmbedBuilder()
-      .setTitle(`${toSmallCaps('Warning History')}`)
+      .setTitle('Warning History')
       .setDescription(
         `<@${targetMember.id}> (${targetMember.user.username})\n` +
-        `${toSmallCaps('Total Warnings')} • \`0\`\n` +
-        `${toSmallCaps('Current Ladder Level')} • \`Level 0\`\n` +
-        `${toSmallCaps('Active Restrictions')} • \`No\`\n\n` +
-        `**${toSmallCaps('Status')}:** \`100% Clean Record\`\n` +
-        `This member has no recorded warnings in AniPedia!`
+        `Total Warnings • \`0\`\n\n` +
+        `**Status:** \`100% Clean Record\`\n` +
+        `This member has no active warnings in AniPedia!`
       )
-      .setFooter({ text: toSmallCaps('AniPedia'), iconURL: guild?.iconURL() || client.user.displayAvatarURL() })
+      .setFooter({ text: 'AniPedia', iconURL: guild?.iconURL() || client.user.displayAvatarURL() })
       .setTimestamp();
     await sendContainer(replyFn, cleanEmbed);
     return;
   }
 
-  const displayedRecords = warnRecords.slice(0, 10);
+  const displayedRecords = activeRecords.slice(0, 10);
   const warnLines = displayedRecords.map((w, idx) => {
     let dateStr = 'Recently';
     if (w.timestamp) {
@@ -5347,36 +5356,283 @@ async function executeWarns(source, ctx, targetMember) {
       }
     }
 
-    let statusBadge = 'Active';
-    if (w.status === 'cleared') statusBadge = 'Cleared';
-    else if (w.status === 'expired') statusBadge = 'Expired';
-    else statusBadge = 'Active';
-
+    const statusBadge = 'Active';
     const reason = w.reason || 'No reason provided';
     const modStr = w.moderatorId ? `<@${w.moderatorId}>` : (w.moderatorTag ? `@${w.moderatorTag}` : 'Staff');
 
-    return `#${idx + 1} • ${reason} • issued by ${modStr} • ${dateStr} • \`${statusBadge}\``;
+    return `${idx + 1} • ${reason} • issued by ${modStr} • ${dateStr} • \`${statusBadge}\``;
   });
 
   let warningLogContent = warnLines.join('\n');
   if (totalWarnings > 10) {
-    warningLogContent += `\n\n*Showing latest 10 of ${totalWarnings} warnings*`;
+    warningLogContent += `\n\n*Showing latest 10 of ${totalWarnings} active warnings*`;
   }
 
   const warnsEmbed = new EmbedBuilder()
-    .setTitle(`${toSmallCaps('Warning History')}`)
+    .setTitle('Warning History')
     .setDescription(
       `<@${targetMember.id}> (${targetMember.user.username})\n` +
-      `${toSmallCaps('Total Warnings')} • \`#${totalWarnings}\`\n` +
-      `${toSmallCaps('Current Ladder Level')} • \`Level ${currentLevel}\`\n` +
-      `${toSmallCaps('Active Restrictions')} • \`${userState?.restrictionsActive ? 'Yes' : 'No'}\`\n\n` +
-      `${toSmallCaps('Warning Log')}\n` +
+      `Total Warnings • \`${totalWarnings}\`\n\n` +
+      `Warning Log\n` +
       warningLogContent
     )
-    .setFooter({ text: toSmallCaps('AniPedia'), iconURL: guild?.iconURL() || client.user.displayAvatarURL() })
+    .setFooter({ text: 'AniPedia', iconURL: guild?.iconURL() || client.user.displayAvatarURL() })
     .setTimestamp();
 
   await sendContainer(replyFn, warnsEmbed);
+}
+
+async function fetchWarnLeaderboardEntries(guild) {
+  const usersWithWarnings = [];
+  for (const [uname, udata] of preloadedMemories.entries()) {
+    if (udata && udata.warnings && udata.warnings > 0) {
+      usersWithWarnings.push({
+        username: uname,
+        warnings: udata.warnings
+      });
+    }
+  }
+  usersWithWarnings.sort((a, b) => b.warnings - a.warnings);
+
+  const bans = guild ? await guild.bans.fetch().catch(() => null) : null;
+  const bannedSet = new Set(bans ? Array.from(bans.keys()) : []);
+  bannedSet.add('1563138235482382436');
+
+  const filteredList = [];
+  for (const entry of usersWithWarnings) {
+    if (entry.username.toLowerCase() === 'blaze.noname' || entry.username === '1563138235482382436') continue;
+    const foundMember = guild?.members.cache.find(m => m.user.username.toLowerCase() === entry.username.toLowerCase() || m.id === entry.username);
+    if (foundMember && bannedSet.has(foundMember.id)) continue;
+    if (bannedSet.has(entry.username)) continue;
+    filteredList.push({
+      ...entry,
+      member: foundMember || null
+    });
+  }
+  return filteredList;
+}
+
+async function generateWarnLeaderboardCard(guild, entries, mode = 'all', page = 1) {
+  const sourceEntries = mode === 'top10' ? entries.slice(0, 10) : entries;
+  const perPage = 10;
+  const totalPages = Math.max(1, Math.ceil(sourceEntries.length / perPage));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const startIdx = (safePage - 1) * perPage;
+  const pageEntries = sourceEntries.slice(startIdx, startIdx + perPage);
+
+  const width = 920;
+  const headerH = 74;
+  const rowH = 74;
+  const footerH = 54;
+  const rowsCount = Math.max(1, pageEntries.length);
+  const height = headerH + rowsCount * rowH + footerH;
+
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  const rightEdge = width - 34;
+
+  ctx.fillStyle = '#111214';
+  ctx.beginPath();
+  ctx.roundRect(0, 0, width, height, 16);
+  ctx.fill();
+
+  ctx.strokeStyle = '#26272b';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(1, 1, width - 2, height - 2, 16);
+  ctx.stroke();
+
+  ctx.fillStyle = '#f3f4f6';
+  ctx.font = 'bold 26px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('Anipedia Warning Leaderboard', 34, 48);
+
+  const badgeText = mode === 'top10' ? 'TOP 10' : 'ALL-TIME';
+  ctx.font = 'bold 13px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
+  const badgeW = ctx.measureText(badgeText).width + 26;
+  const badgeX = rightEdge - badgeW;
+  ctx.fillStyle = 'rgba(239, 68, 68, 0.14)';
+  ctx.strokeStyle = '#ef4444';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(badgeX, 24, badgeW, 30, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#f87171';
+  ctx.textAlign = 'center';
+  ctx.fillText(badgeText, badgeX + badgeW / 2, 44);
+
+  if (pageEntries.length === 0) {
+    ctx.fillStyle = '#9ca3af';
+    ctx.font = '18px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('No members have active warnings in AniPedia!', width / 2, headerH + rowH / 2 + 6);
+  } else {
+    const maxWarnings = Math.max(5, sourceEntries[0]?.warnings || 5);
+    const avatars = await Promise.all(
+      pageEntries.map(async (entry) => {
+        try {
+          const url = entry.member
+            ? entry.member.user.displayAvatarURL({ extension: 'png', size: 128 })
+            : (guild?.iconURL({ extension: 'png', size: 128 }) || client.user.displayAvatarURL({ extension: 'png', size: 128 }));
+          return await loadImage(url);
+        } catch {
+          return null;
+        }
+      })
+    );
+
+    for (let i = 0; i < pageEntries.length; i++) {
+      const entry = pageEntries[i];
+      const rank = startIdx + i + 1;
+      const rowY = headerH + i * rowH;
+
+      let rankColor = '#94a3b8';
+      if (rank === 1) rankColor = '#f59e0b';
+      else if (rank === 2) rankColor = '#cbd5e1';
+      else if (rank === 3) rankColor = '#d97706';
+
+      ctx.fillStyle = rankColor;
+      ctx.font = 'bold 20px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(`#${rank}`, 34, rowY + 34);
+
+      const avX = 86;
+      const avY = rowY + 12;
+      const avSize = 40;
+      const avImg = avatars[i];
+      if (avImg) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(avX, avY, avSize, avSize, 8);
+        ctx.clip();
+        ctx.drawImage(avImg, avX, avY, avSize, avSize);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = '#1f2937';
+        ctx.beginPath();
+        ctx.roundRect(avX, avY, avSize, avSize, 8);
+        ctx.fill();
+      }
+
+      const displayName = entry.member ? entry.member.user.username : entry.username;
+      const nameStr = `@${displayName}`.slice(0, 26);
+      ctx.fillStyle = '#f3f4f6';
+      ctx.font = 'bold 18px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(nameStr, 140, rowY + 26);
+
+      const statusText = entry.warnings >= 5 ? '1h Freeze' : (entry.warnings >= 3 ? 'Auto-Timeout' : 'Active');
+      ctx.fillStyle = entry.warnings >= 3 ? '#f87171' : '#e5e7eb';
+      ctx.font = 'bold 16px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(`Warnings: ${entry.warnings}`, rightEdge, rowY + 26);
+
+      const barX = 140;
+      const barW = rightEdge - barX;
+      const ratio = Math.min(1, Math.max(0, entry.warnings / maxWarnings));
+      const barY = rowY + 34;
+      const barH = 9;
+      ctx.fillStyle = '#26272d';
+      ctx.beginPath();
+      ctx.roundRect(barX, barY, barW, barH, 4.5);
+      ctx.fill();
+
+      if (ratio > 0) {
+        ctx.fillStyle = entry.warnings >= 3 ? '#ef4444' : '#f59e0b';
+        ctx.beginPath();
+        ctx.roundRect(barX, barY, Math.max(barH, barW * ratio), barH, 4.5);
+        ctx.fill();
+      }
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#9ca3af';
+      ctx.font = '14px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
+      ctx.fillText(`Warnings: ${entry.warnings} • ${statusText}`, barX, rowY + 60);
+
+      if (i < pageEntries.length - 1) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(34, rowY + rowH - 2);
+        ctx.lineTo(rightEdge, rowY + rowH - 2);
+        ctx.stroke();
+      }
+    }
+  }
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#9ca3af';
+  ctx.font = '16px DejaVu Sans, Liberation Sans, Noto Sans, sans-serif';
+  ctx.fillText(`Page ${safePage} of ${totalPages}`, 34, height - 20);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#6b7280';
+  ctx.fillText(`${sourceEntries.length} Warned Members`, width - 34, height - 20);
+
+  return { buffer: canvas.toBuffer('image/png'), page: safePage, totalPages };
+}
+
+async function buildWarnLeaderboardPayload(guild, mode = 'all', page = 1, authorId = '') {
+  const entries = await fetchWarnLeaderboardEntries(guild);
+  const { buffer, page: safePage, totalPages } = await generateWarnLeaderboardCard(guild, entries, mode, page);
+  const attachment = new AttachmentBuilder(buffer, { name: `warn_leaderboard_${mode}_p${safePage}.png` });
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`warnlb_prev_${mode}_${safePage}_${authorId}`)
+      .setLabel('Previous')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(safePage <= 1),
+    new ButtonBuilder()
+      .setCustomId(`warnlb_next_${mode}_${safePage}_${authorId}`)
+      .setLabel('Next')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(safePage >= totalPages),
+    new ButtonBuilder()
+      .setCustomId(`warnlb_mode_all_${authorId}`)
+      .setLabel('All-Time')
+      .setStyle(mode === 'all' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`warnlb_mode_top10_${authorId}`)
+      .setLabel('Top 10')
+      .setStyle(mode === 'top10' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+  );
+
+  return { files: [attachment], components: [row] };
+}
+
+async function handleWarnLeaderboardButton(interaction) {
+  const customId = interaction.customId || '';
+  if (!customId.startsWith('warnlb_')) return false;
+
+  const parts = customId.split('_');
+  const action = parts[1];
+  let mode = 'all';
+  let page = 1;
+  let ownerId = '';
+
+  if (action === 'mode') {
+    mode = parts[2] === 'top10' ? 'top10' : 'all';
+    page = 1;
+    ownerId = parts[3] || '';
+  } else {
+    mode = parts[2] === 'top10' ? 'top10' : 'all';
+    const currentPage = parseInt(parts[3], 10) || 1;
+    page = action === 'prev' ? Math.max(1, currentPage - 1) : currentPage + 1;
+    ownerId = parts[4] || '';
+  }
+
+  if (ownerId && interaction.user.id !== ownerId && interaction.user.id !== MASTER_USER_ID) {
+    await interaction.reply({ content: 'Only the person who opened this leaderboard can use these buttons!', ephemeral: true });
+    return true;
+  }
+
+  await interaction.deferUpdate();
+  const payload = await buildWarnLeaderboardPayload(interaction.guild, mode, page, ownerId);
+  await interaction.editReply(payload);
+  return true;
 }
 
 async function executeJail(source, ctx, targetMember, reason) {
@@ -7675,75 +7931,12 @@ client.on('messageCreate', async (message) => {
                             ((words.includes('warns') || words.includes('warnings')) && message.mentions.members.filter(m => m.id !== client.user.id).size === 0 && !cleanQuery.match(/\b\d{17,19}\b/) && (lowerQuery === 'warns' || lowerQuery === 'warnings' || lowerQuery.includes('top') || lowerQuery.includes('leaderboard')));
 
       if (isLeaderboard) {
-        const { verify, dot } = await getModEmojis(message.guild);
-        const { url2 } = await getAikoEmojis(message.guild);
-
-        const usersWithWarnings = [];
-        for (const [uname, udata] of preloadedMemories.entries()) {
-          if (udata && udata.warnings && udata.warnings > 0) {
-            usersWithWarnings.push({
-              username: uname,
-              warnings: udata.warnings
-            });
-          }
+        const mode = /\btop\s*10\b|\btop10\b/i.test(cleanQuery) ? 'top10' : 'all';
+        if (message.channel && typeof message.channel.sendTyping === 'function') {
+          message.channel.sendTyping().catch(() => {});
         }
-
-        usersWithWarnings.sort((a, b) => b.warnings - a.warnings);
-        let requestedLimit = 10;
-        const numMatch = cleanQuery.match(/\b(\d+)\b/);
-        if (numMatch) {
-          requestedLimit = Math.max(5, Math.min(25, parseInt(numMatch[1], 10)));
-        }
-
-        const bans = await message.guild.bans.fetch().catch(() => null);
-        const bannedSet = new Set(bans ? Array.from(bans.keys()) : []);
-        bannedSet.add('1563138235482382436');
-
-        const filteredList = [];
-        for (const entry of usersWithWarnings) {
-          if (entry.username.toLowerCase() === 'blaze.noname' || entry.username === '1563138235482382436') continue;
-          const foundMember = message.guild?.members.cache.find(m => m.user.username.toLowerCase() === entry.username.toLowerCase() || m.id === entry.username);
-          if (foundMember && bannedSet.has(foundMember.id)) continue;
-          if (bannedSet.has(entry.username)) continue;
-          filteredList.push({
-            ...entry,
-            member: foundMember
-          });
-        }
-
-        const topN = filteredList.slice(0, requestedLimit);
-
-        if (topN.length === 0) {
-          const emptyLbEmbed = new EmbedBuilder()
-            .setTitle(`${toSmallCaps('Warning Leaderboard')}`)
-            .setDescription(`**${toSmallCaps('Status')}:** \`100% Peaceful\`\nNo members have active warnings in Anipedia!`)
-            .setFooter({ text: toSmallCaps('AniPedia'), iconURL: message.guild?.iconURL() || client.user.displayAvatarURL() })
-            .setTimestamp();
-          if (url2) emptyLbEmbed.setThumbnail(url2);
-          await sendContainer(message.channel, emptyLbEmbed);
-          return;
-        }
-
-        const lbEntries = [];
-        for (let i = 0; i < topN.length; i++) {
-          const entry = topN[i];
-          const foundMember = message.guild?.members.cache.find(m => m.user.username.toLowerCase() === entry.username.toLowerCase());
-          const userMention = entry.member ? `<@${entry.member.id}>` : `\`@${entry.username}\``;
-
-          let statusBadge = '';
-          if (entry.warnings >= 5) statusBadge = ' `1h Freeze`';
-          else if (entry.warnings >= 3) statusBadge = ' `Auto-Timeout`';
-
-          lbEntries.push(`${toSmallCaps(`Rank ${i + 1}`)} • ${userMention} • ${toSmallCaps('Warnings')}: \`${entry.warnings}\`${statusBadge}`);
-        }
-
-        const lbEmbed = new EmbedBuilder()
-          .setTitle(`${toSmallCaps('Warning Leaderboard')}`)
-          .setDescription(lbEntries.join('\n'))
-          .setFooter({ text: toSmallCaps('AniPedia'), iconURL: message.guild?.iconURL() || client.user.displayAvatarURL() })
-          .setTimestamp();
-        if (url2) lbEmbed.setThumbnail(url2);
-        await sendContainer(message.channel, lbEmbed);
+        const payload = await buildWarnLeaderboardPayload(message.guild, mode, 1, message.author.id);
+        await message.reply(payload);
         return;
       }
 
@@ -8271,6 +8464,10 @@ client.on('interactionCreate', async (interaction) => {
       const handled = await handleLeaderboardButton(interaction, db);
       if (handled) return;
     }
+    if (interaction.customId.startsWith('warnlb_')) {
+      const handled = await handleWarnLeaderboardButton(interaction);
+      if (handled) return;
+    }
     if (interaction.customId.startsWith('aiko_drop_') || interaction.customId.startsWith('aiko_bj_') || interaction.customId.startsWith('aiko_trade_')) {
       const handled = await handleShopAndGamesButton(interaction, db);
       if (handled) return;
@@ -8697,65 +8894,10 @@ client.on('interactionCreate', async (interaction) => {
 
     if (commandName === 'leaderboard') {
       await interaction.deferReply();
-      const usersWithWarnings = [];
-      for (const [uname, udata] of preloadedMemories.entries()) {
-        if (udata && udata.warnings && udata.warnings > 0) {
-          usersWithWarnings.push({
-            username: uname,
-            warnings: udata.warnings
-          });
-        }
-      }
-      usersWithWarnings.sort((a, b) => b.warnings - a.warnings);
-      const requestedLimit = options.getInteger('limit') || 10;
-      const bans = await guild.bans.fetch().catch(() => null);
-      const bannedSet = new Set(bans ? Array.from(bans.keys()) : []);
-      bannedSet.add('1563138235482382436');
-
-      const filteredList = [];
-      for (const entry of usersWithWarnings) {
-        if (entry.username.toLowerCase() === 'blaze.noname' || entry.username === '1563138235482382436') continue;
-        const foundMember = guild.members.cache.find(m => m.user.username.toLowerCase() === entry.username.toLowerCase() || m.id === entry.username);
-        if (foundMember && bannedSet.has(foundMember.id)) continue;
-        if (bannedSet.has(entry.username)) continue;
-        filteredList.push({
-          ...entry,
-          member: foundMember
-        });
-      }
-      const topN = filteredList.slice(0, requestedLimit);
-
-      if (topN.length === 0) {
-        const emptyLbEmbed = new EmbedBuilder()
-          .setTitle(`${toSmallCaps('Warning Leaderboard')}`)
-          .setDescription(`**${toSmallCaps('Status')}:** \`100% Peaceful\`\nNo members have active warnings in Anipedia!`)
-          .setFooter({ text: toSmallCaps('AniPedia'), iconURL: guild.iconURL() || client.user.displayAvatarURL() })
-          .setTimestamp();
-        if (url2) emptyLbEmbed.setThumbnail(url2);
-        await sendContainer(interaction, emptyLbEmbed);
-        return;
-      }
-
-      const lbEntries = [];
-      for (let i = 0; i < topN.length; i++) {
-        const entry = topN[i];
-        const foundMember = guild.members.cache.find(m => m.user.username.toLowerCase() === entry.username.toLowerCase());
-        const userMention = entry.member ? `<@${entry.member.id}>` : `\`@${entry.username}\``;
-
-        let statusBadge = '';
-        if (entry.warnings >= 5) statusBadge = ' `1h Freeze`';
-        else if (entry.warnings >= 3) statusBadge = ' `Auto-Timeout`';
-
-        lbEntries.push(`${toSmallCaps(`Rank ${i + 1}`)} • ${userMention} • ${toSmallCaps('Warnings')}: \`${entry.warnings}\`${statusBadge}`);
-      }
-
-      const lbEmbed = new EmbedBuilder()
-        .setTitle(`${toSmallCaps('Warning Leaderboard')}`)
-        .setDescription(lbEntries.join('\n'))
-        .setFooter({ text: toSmallCaps('AniPedia'), iconURL: guild.iconURL() || client.user.displayAvatarURL() })
-        .setTimestamp();
-      if (url2) lbEmbed.setThumbnail(url2);
-      await sendContainer(interaction, lbEmbed);
+      const requestedLimit = options.getInteger('limit');
+      const mode = requestedLimit && requestedLimit <= 10 ? 'top10' : 'all';
+      const payload = await buildWarnLeaderboardPayload(guild, mode, 1, user.id);
+      await interaction.editReply(payload);
       return;
     }
 
